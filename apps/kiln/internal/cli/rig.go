@@ -96,7 +96,7 @@ func defineRig(a *app, fs *flag.FlagSet) func(args []string) error {
 		out, template, up, front, orient          string
 		preview, view, chains                     string
 		bodyFront, bodyBack, bodyOverlay          string
-		outfit                                    string
+		outfit, outfitFit                         string
 		voxels                                    int
 		landmarks                                 landmarkFlag
 		asJSON, body                              bool
@@ -122,6 +122,7 @@ func defineRig(a *app, fs *flag.FlagSet) func(args []string) error {
 	fs.StringVar(&bodyBack, "body-back", "", "with -body, fit the body's visible skin to the concept's back view, image `file`, too; -body-front and -body-back go together")
 	fs.StringVar(&bodyOverlay, "body-overlay", "", "with -body-front, also write the visible skin's comparison with the concept's to `prefix`-front.png and -back.png: grey where both show skin, red where only the model does, blue where only the concept does")
 	fs.StringVar(&outfit, "outfit", "", "experimental, opt-in: with -body, build the outfit from the garment library's `pieces`, comma-separated, fitted to the body and, with -body-front, the concept, in place of the model's clothing: "+strings.Join(garment.Pieces, ", ")+"; "+scene.PieceGenerated+" keeps the model's clothing that lies away from every piece built. The body's faces under the opaque pieces go; the skirt hangs from the Skirt chains, the boots, cuffs, buttons, brooch, bow and bracelet each wholly from one bone. With -body-overlay, the outfit's comparison with the concept's clothing goes to prefix-outfit-front.png and -back.png")
+	fs.StringVar(&outfitFit, "outfit-fit", "", "with -outfit, `mode` "+scene.OutfitFitMesh+" fits the pieces to the model's own clothing before it goes: each takes the clothing's volume, hems, folds and sizes, and keeps its own clean mesh, UVs and flat colours")
 	fs.BoolVar(&asJSON, "json", false, "write one JSON document to stdout, also on failure")
 	return func(args []string) error {
 		if len(args) != 1 {
@@ -188,6 +189,9 @@ func defineRig(a *app, fs *flag.FlagSet) func(args []string) error {
 					pieces = append(pieces, p)
 				}
 			}
+		}
+		if outfitFit != "" && (outfit == "" || outfitFit != scene.OutfitFitMesh) {
+			return usagef("-outfit-fit takes %s, with -outfit; got %q", scene.OutfitFitMesh, outfitFit)
 		}
 		if body && template != autorig.TemplateHumanoid {
 			return usagef("-body builds a humanoid's body, so it needs -template humanoid")
@@ -273,7 +277,7 @@ func defineRig(a *app, fs *flag.FlagSet) func(args []string) error {
 				Fix:     "rebuild the LOD chain from the rigged model with kiln mesh -lods"})
 		}
 		if body {
-			br, err := addRigBody(sc, rep, bodyFront, bodyBack, scene.TemplateBodyOptions{Outfit: pieces, SkirtChains: skirtChains, CompactSkirt: compactSkirt, CompactFingers: compactFingers})
+			br, err := addRigBody(sc, rep, bodyFront, bodyBack, scene.TemplateBodyOptions{Outfit: pieces, OutfitFit: outfitFit, SkirtChains: skirtChains, CompactSkirt: compactSkirt, CompactFingers: compactFingers})
 			if err != nil {
 				doc.Diagnostics = append(doc.Diagnostics, diag.Diagnostic{Severity: diag.Error, Code: diag.CodeRigFitFailed, Stage: diag.StageMesh, File: inPath, Message: err.Error(), Fix: "check the rig's landmarks in a -preview, and set any that are off with -landmark name=x,y,z"})
 				return a.finish(asJSON, &doc, &doc.result)

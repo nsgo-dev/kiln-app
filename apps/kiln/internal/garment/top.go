@@ -509,10 +509,13 @@ func (f *fitter) brooch() []Part {
 	if !ok {
 		return nil
 	}
-	const R = 0.033
+	R := 0.033
+	if f.m.Brooch > 0 {
+		R = f.m.Brooch
+	}
 	base := add(p, scale(n, collarLift+0.012))
 	m := shell(base, n, R)
-	pearl := sphere(add(add(base, V3{0, -0.02, 0}), scale(n, 0.005)), 0.0075, 6, 12)
+	pearl := sphere(add(add(base, V3{0, -0.02 * R / 0.033, 0}), scale(n, 0.005)), 0.0075*math.Sqrt(R/0.033), 6, 12)
 	m.Bind, m.Bone = BindBone, f.torsoBone(y)
 	pearl.Bind, pearl.Bone = BindBone, f.torsoBone(y)
 	return []Part{

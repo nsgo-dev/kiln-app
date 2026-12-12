@@ -21,8 +21,12 @@ type Measures struct {
 	BootTop, BootCuff float64
 	// BootHalf are the boot shafts' half widths across X by height, in increasing height; empty takes the leg's with ease.
 	BootHalf [][2]float64
-	// BowTail is the height the bow's tails hang to.
-	BowTail float64
+	// BowTail is the height the bow's tails hang to, and BowSpan how far each loop reaches from the knot; 0 takes the template's.
+	BowTail, BowSpan float64
+	// BootFlare is how far the boots' cuffs stand off the shaft at their lower edge and their top; zero takes the template's.
+	BootFlare [2]float64
+	// Brooch is the brooch's shell's radius; 0 takes the template's.
+	Brooch float64
 	// Buttons are the blouse's buttons' places on its front: their X off the middle and their heights.
 	Buttons [][2]float64
 	// The colours: the blouse's white, the trim's cyan, the sash's, the boots' white and their cuffs' cyan, the brooch's shell and the pearls'.
@@ -102,6 +106,8 @@ type fitter struct {
 	tubes map[string]basebody.Tube
 	m     Measures
 	H     float64
+	// ref is the clothing the pieces are fitted to, nil for none.
+	ref Reference
 	// axis is the hips' vertical axis, X and Z.
 	axis [2]float64
 	// blouseShell is the blouse's outer surface, which the collar lies on, once the blouse is built.
@@ -112,7 +118,7 @@ type fitter struct {
 }
 
 func newFitter(spec Spec) (*fitter, error) {
-	f := &fitter{sk: spec.Skeleton, tubes: map[string]basebody.Tube{}, m: spec.Measures, H: spec.Skeleton.Height}
+	f := &fitter{sk: spec.Skeleton, tubes: map[string]basebody.Tube{}, m: spec.Measures, H: spec.Skeleton.Height, ref: spec.Ref}
 	for _, t := range spec.Tubes {
 		f.tubes[t.Name] = t
 	}
@@ -126,6 +132,10 @@ func newFitter(spec Spec) (*fitter, error) {
 	}
 	h := f.sk.Pos("Hips")
 	f.axis = [2]float64{h[0], h[2]}
+	if f.ref != nil {
+		f.fitMeasures()
+		dbg("measures sleeve %.3f puff %.4f bootTop %.3f bootCuff %.3f flare %v brooch %.4f bowSpan %.3f half %v", f.m.Sleeve, f.m.Puff, f.m.BootTop, f.m.BootCuff, f.m.BootFlare, f.m.Brooch, f.m.BowSpan, f.m.BootHalf)
+	}
 	return f, nil
 }
 

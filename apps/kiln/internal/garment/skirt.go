@@ -27,10 +27,18 @@ type tierShape struct {
 	// outside is the tier this one hangs inside, nil for the outermost; opaque are the tiers a sheer one hangs over.
 	outside *tierShape
 	opaque  []*tierShape
+	// scale, when set, is the share of its bell's radius the tier takes at angle a and height y, its fit to a reference's volume; drop how far below its hem it hangs at angle a.
+	scale func(a, y float64) float64
+	drop  func(a float64) float64
 }
 
 // hemAt is the tier's hem height at angle a, before its frill.
-func (s *tierShape) hemAt(a float64) float64 { return s.t.hem(a) }
+func (s *tierShape) hemAt(a float64) float64 {
+	if s.drop != nil {
+		return s.t.hem(a) - s.drop(a)
+	}
+	return s.t.hem(a)
+}
 
 // depth is how far down the tier y lies at angle a: 0 at its top and 1 at its hem; outside the tier it is out of 0..1.
 func (s *tierShape) depth(a, y float64) float64 {
@@ -54,7 +62,11 @@ func (s *tierShape) base(a, y float64) float64 {
 	if s.t.Sheer {
 		bell = 1 - math.Pow(1-u, 1.3)
 	}
-	return lerp(s.topR(a), s.hemRadius(a), bell)
+	r := lerp(s.topR(a), s.hemRadius(a), bell)
+	if s.scale != nil {
+		r *= s.scale(a, y)
+	}
+	return r
 }
 
 // amp is the depth of the tier's folds at angle a and height y, growing toward the hem.
@@ -116,10 +128,17 @@ func (f *fitter) skirt() []Part {
 		return V3{c[0], y, c[2]}
 	}
 	waistR := func(a float64) float64 { return waist.radius(dirAt(a)) + 0.007 }
+	tiers := f.m.Tiers
+	var fit *skirtFit
+	if f.ref != nil {
+		if fit = f.measureSkirt(top, centre); fit != nil {
+			tiers = fit.fitTiers(tiers, f.H)
+		}
+	}
 	var shapes []*tierShape
 	var opaque []*tierShape
 	var outside *tierShape
-	for i, t := range f.m.Tiers {
+	for i, t := range tiers {
 		s := &tierShape{t: t, phase: 0.7 * float64(i)}
 		switch {
 		case t.Sheer:
@@ -144,6 +163,9 @@ func (f *fitter) skirt() []Part {
 		if s.t.Sheer {
 			s.opaque = opaque
 		}
+	}
+	if fit != nil {
+		f.fitVolume(fit, shapes, opaque, top)
 	}
 	// The skirt's whole depth at each angle: from its waist to its lowest hem.
 	lowest := func(a float64) float64 {
@@ -236,18 +258,24 @@ func (f *fitter) bow() []Part {
 	out := backD
 	var m Mesh
 	m.appendMesh(ellipsoid(knot, V3{1, 0, 0}, V3{0, 1, 0}, out, V3{0.024, 0.026, 0.016}, 6, 14))
+	span := 0.08
+	if f.m.BowSpan > 0 {
+		span = f.m.BowSpan
+	}
 	for _, sd := range []float64{1, -1} {
-		m.appendMesh(bowLoop(knot, sd, out))
+		m.appendMesh(bowLoop(knot, sd, out, span))
 		m.appendMesh(f.bowTail(knot, sd))
 	}
 	m.Bind, m.Bone = BindBone, "Hips"
 	return []Part{{Name: "Bow", Mesh: m, Material: f.mat("Bow", f.m.SashColor)}}
 }
 
-// bowLoop is one loop of the bow, toward side sd (+1 the character's left): a ribbon bent round from the knot out and back, its face toward out, wider at its far end.
-func bowLoop(knot V3, sd float64, out V3) Mesh {
+// bowLoop is one loop of the bow, toward side sd (+1 the character's left), reaching L from the knot: a ribbon bent round from the knot out and back, its face toward out, wider at its far end.
+func bowLoop(knot V3, sd float64, out V3, L float64) Mesh {
 	const cols, rows = 36, 4
-	L, D := 0.08, 0.03
+	// The loop's depth and width grow with its span.
+	k := L / 0.08
+	D := 0.03 * k
 	x := V3{sd, 0, 0}
 	up := V3{0, 1, 0}
 	g := grid{closed: true}
@@ -259,8 +287,8 @@ func bowLoop(knot V3, sd float64, out V3) Mesh {
 			s := 2 * math.Pi * float64(c) / cols
 			reach := (1 - math.Cos(s)) / 2
 			// Pinched at the knot, rounded at the far end.
-			k := (reach - 0.55) / 0.47
-			w := 0.01 + 0.034*math.Sqrt(math.Max(0, 1-k*k))
+			kk := (reach - 0.55) / 0.47
+			w := (0.01 + 0.034*math.Sqrt(math.Max(0, 1-kk*kk))) * math.Sqrt(k)
 			p := add(knot, add(add(scale(x, L*reach), scale(out, D*math.Sin(s)*(0.4+reach))), scale(up, w*v+0.012*reach)))
 			row = append(row, p)
 			uv = append(uv, [2]float64{float64(c) / cols, (v + 1) / 2})

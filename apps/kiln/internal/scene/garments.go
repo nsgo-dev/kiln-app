@@ -56,8 +56,8 @@ type OutfitReport struct {
 	IoU map[string][2]float64 `json:"iou,omitempty"`
 }
 
-// buildOutfit fits the outfit's library pieces to the body: measured off the concept's views when there are any.
-func buildOutfit(names []string, sk *basebody.Skeleton, tubes []basebody.Tube, views []*conceptView) ([]garment.Piece, garment.Measures, OutfitMeasures, error) {
+// buildOutfit fits the outfit's library pieces to the body: measured off the concept's views when there are any, and shaped after ref, the generated model's clothing, when it is set.
+func buildOutfit(names []string, sk *basebody.Skeleton, tubes []basebody.Tube, views []*conceptView, ref garment.Reference) ([]garment.Piece, garment.Measures, OutfitMeasures, error) {
 	m := garment.Defaults(sk)
 	var meas OutfitMeasures
 	if len(views) == 2 {
@@ -72,7 +72,7 @@ func buildOutfit(names []string, sk *basebody.Skeleton, tubes []basebody.Tube, v
 	if len(lib) == 0 {
 		return nil, m, meas, nil
 	}
-	pieces, err := garment.Build(garment.Spec{Skeleton: sk, Tubes: tubes, Pieces: lib, Measures: m})
+	pieces, err := garment.Build(garment.Spec{Skeleton: sk, Tubes: tubes, Pieces: lib, Measures: m, Ref: ref})
 	if err != nil {
 		return nil, m, meas, fmt.Errorf("template body: %w", err)
 	}
