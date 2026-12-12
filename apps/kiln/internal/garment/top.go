@@ -535,12 +535,57 @@ func (f *fitter) brooch() []Part {
 	base := add(p, scale(n, collarLift+0.012))
 	m := shell(base, n, R)
 	pearl := sphere(add(add(base, V3{0, -0.02 * R / 0.033, 0}), scale(n, 0.005)), 0.0075*math.Sqrt(R/0.033), 6, 12)
-	m.Bind, m.Bone = BindBone, f.torsoBone(y)
-	pearl.Bind, pearl.Bone = BindBone, f.torsoBone(y)
+	var tails Mesh
+	for _, sd := range []float64{1, -1} {
+		tails.appendMesh(broochTail(base, n, R, sd))
+	}
+	bone := f.torsoBone(y)
+	m.Bind, m.Bone = BindBone, bone
+	pearl.Bind, pearl.Bone = BindBone, bone
+	tails.Bind, tails.Bone = BindBone, bone
 	return []Part{
 		{Name: "Shell", Mesh: m, Material: f.mat("Shell", f.m.Shell)},
 		{Name: "BroochPearl", Mesh: pearl, Material: f.mat("Pearls", f.m.Pearl)},
+		{Name: "BroochTails", Mesh: tails, Material: f.mat("BroochTails", f.m.Trim)},
 	}
+}
+
+// broochTail is one of the two ribbon tails hanging from under the shell toward side sd, +1 the character's left: a strip a fifth of the shell's size wide, reaching down and out about its size, its end cut in a notch, lying just off the chest along n.
+func broochTail(base, n V3, R, sd float64) Mesh {
+	n = norm(n)
+	right := norm(cross(V3{0, 1, 0}, n))
+	if length(right) < 0.5 {
+		right = V3{1, 0, 0}
+	}
+	down := norm(cross(right, n))
+	if down[1] > 0 {
+		down = scale(down, -1)
+	}
+	const rows = 8
+	g := grid{}
+	along := norm(add(scale(down, 0.85), scale(right, 0.5*sd)))
+	across := norm(cross(n, along))
+	for r := 0; r <= rows; r++ {
+		t := float64(r) / rows
+		w := R * lerp(0.17, 0.22, t)
+		// The tail leaves from behind the shell's hinge and arcs a little outward as it falls.
+		c := add(add(base, scale(along, 1.15*R*t)), scale(right, sd*0.12*R*t*t))
+		c = add(c, scale(n, 0.004+0.003*(1-t)))
+		var row []V3
+		var uv [][2]float64
+		for _, e := range []float64{-1, 0, 1} {
+			p := add(c, scale(across, e*w))
+			if r == rows && e == 0 {
+				// The notch.
+				p = sub(p, scale(along, 0.18*R))
+			}
+			row = append(row, p)
+			uv = append(uv, [2]float64{(e + 1) / 2, t})
+		}
+		g.rows = append(g.rows, row)
+		g.uv = append(g.uv, uv)
+	}
+	return g.mesh(func(p, nn V3) bool { return dot(nn, n) > 0 })
 }
 
 // shell is a scallop shell of radius R, its hinge at base and its fan opening up and facing n: ribs radiating from the hinge, domed in the middle, closed behind by a flat back.
@@ -633,4 +678,11 @@ func (f *fitter) outsideBlouse(g grid) grid {
 	}
 	g.rows, g.uv, g.hang = g.rows[first:], g.uv[first:], g.hang[first:]
 	return g
+}
+
+// Pearl is one pearl of radius r at c, wholly on bone, in colour col.
+func Pearl(name string, c V3, r float64, bone string, col [3]float64) Part {
+	m := sphere(c, r, 6, 12)
+	m.Bind, m.Bone = BindBone, bone
+	return Part{Name: name, Mesh: m, Material: Material{Name: "Pearls", Color: col, Alpha: 1, Outline: 1}}
 }

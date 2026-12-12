@@ -1,6 +1,7 @@
 package scene
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/garment"
 )
 
 // clothSheet is a 0.4 m square of clothing below the neck whose surface is jittered, which the rebuild keeps, and whose texture bakes light into it: teal on the left with a white stripe, white on the right. A separate shard lies beside it.
@@ -63,7 +65,7 @@ func clothSheet() (mvPart, *image.NRGBA) {
 func TestRebuildClothFlattensAndCleans(t *testing.T) {
 	mp, src := clothSheet()
 	parts := []mvPart{mp}
-	rep := rebuildCloth(parts, nil, 1.2, 0.5, 0.3)
+	rep := rebuildCloth(parts, nil, 1.2, 0.6, 0.5, 0.3)
 	if rep.Dropped != 1 {
 		t.Errorf("dropped %d triangles, want the one shard", rep.Dropped)
 	}
@@ -132,7 +134,7 @@ func TestRebuildClothPaintsKeptSkin(t *testing.T) {
 		skin.world = append(skin.world, [3]float64{float64(v.X), float64(v.Y), float64(v.Z)})
 	}
 	parts := []mvPart{mp, skin}
-	rep := rebuildCloth(parts, nil, 1.2, 0.5, 0.3)
+	rep := rebuildCloth(parts, nil, 1.2, 0.6, 0.5, 0.3)
 	rest := rep.paintKept(parts, [][]bool{nil, {true}})
 	if rest[1][0] {
 		t.Fatal("the kept skin was left for recolourKept")
@@ -145,5 +147,64 @@ func TestRebuildClothPaintsKeptSkin(t *testing.T) {
 	w := out.Bounds().Dx()
 	if got, want := out.At(int(uv[0].X*float32(w)), int(uv[0].Y*float32(w))), out.At(40, 40); got != want {
 		t.Errorf("the kept skin reads %v, want the teal region's %v", got, want)
+	}
+}
+
+// TestSheerGarmentKeepsToonLook checks that a sheer piece with an outline still exports its toon look: a blended surface draws no outline, so a look with one would not match the material and the file would carry the piece unshaded.
+func TestSheerGarmentKeepsToonLook(t *testing.T) {
+	var cloth scenemodel.Material
+	toonPresets[toonCloth].apply(&cloth)
+	look := garmentLook(cloth)
+	look.Outline = &ToonOutline{Color: "#324552", Width: 1.5}
+	var parts []scenemodel.Part
+	for i, a := range []float64{1, 0.55} {
+		m := garmentMat(garment.Material{Name: fmt.Sprintf("Piece%d", i), Color: [3]float64{0.6, 0.75, 0.85}, Alpha: a, Outline: 1}, look)
+		parts = append(parts, scenemodel.Part{MaterialID: uint32(i + 1), Material: m})
+	}
+	b := &scenemodel.Built{Drawables: []*scenemodel.Drawable{{Node: scene3d.NewNode(outfitName), Parts: parts}}}
+	looks := partToonLooks(b, nil)
+	for _, p := range parts {
+		if _, ok := looks[p.MaterialID]; !ok {
+			t.Errorf("%s (alpha %v) has no toon look to export", p.Material.Name, p.Material.BaseColor.W)
+		}
+	}
+}
+
+// The collar's texture is the outside's colour below the edge and the collar's above it, the stripes in trim at their distances from the edge.
+func TestCollarTextureStripes(t *testing.T) {
+	outside, collar, trim := color.NRGBA{R: 240, G: 240, B: 245, A: 255}, color.NRGBA{R: 120, G: 200, B: 220, A: 255}, color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	img := collarTexture(outside, collar, trim, collarStripesDefault)
+	w := img.Bounds().Dx()
+	at := func(d float64) color.NRGBA {
+		return img.At(int(float64(collarU(d))*float64(w)), 0).(color.NRGBA)
+	}
+	for _, c := range []struct {
+		d    float64
+		want color.NRGBA
+	}{{-0.008, outside}, {0.004, collar}, {0.013, trim}, {0.019, collar}, {0.025, trim}, {0.045, collar}} {
+		if got := at(c.d); got != c.want {
+			t.Errorf("%.3f m from the edge: %v, want %v", c.d, got, c.want)
+		}
+	}
+	if u := collarU(1); u >= 1 {
+		t.Errorf("U %v far past the band wraps", u)
+	}
+}
+
+func TestDistanceTransform(t *testing.T) {
+	const w, h = 7, 5
+	seed := make([]bool, w*h)
+	seed[2*w+1] = true
+	d := distanceTransform(seed, w, h)
+	for y := range h {
+		for x := range w {
+			want := math.Hypot(float64(x-1), float64(y-2))
+			if math.Abs(d[y*w+x]-want) > 1e-9 {
+				t.Fatalf("(%d,%d): %v, want %v", x, y, d[y*w+x], want)
+			}
+		}
+	}
+	if d := distanceTransform(make([]bool, 4), 2, 2); !math.IsInf(d[0], 1) {
+		t.Errorf("no seed: %v, want +Inf", d[0])
 	}
 }

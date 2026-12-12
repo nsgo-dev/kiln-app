@@ -166,7 +166,10 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 		}
 	}
 	if o.ClothFrom == ClothFromMesh {
-		rep.Cloth = rebuildCloth(parts, views, sk.Pos("Neck")[1]+0.02*sk.Height/1.55, sk.Pos("Hips")[1], sk.Pos("LeftLowerLeg")[1])
+		hips, chest := sk.Pos("Hips")[1], sk.Pos("Chest")[1]
+		// The waist, where the skirt starts under the sash, most of the way from the hips to the chest.
+		rep.Cloth = rebuildCloth(parts, views, sk.Pos("Neck")[1]+0.02*sk.Height/1.55, hips+0.8*(chest-hips), hips, sk.Pos("LeftLowerLeg")[1])
+		rep.Cloth.smoothCollar(parts)
 	}
 	// Which of the model's skin the body replaces, read off the body before it is kept inside the clothing; the skin it leaves, spilt onto the clothing, covers the body as the clothing does.
 	first, err := basebody.Build(tubes)
@@ -177,10 +180,27 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 	if rep.Cloth != nil {
 		rep.Cloth.SkinOnCloth = keepUnderCloth(parts, replaced, kept, sk.Pos("Hips")[1])
 	}
-	// The outfit's pieces stand in for the model's clothing: they hide the body, and the model's clothing goes but for what a generated piece keeps.
 	var pieces []garment.Piece
 	var outfitM garment.Measures
 	var outfitTop [][3][3]float64
+	// Rebuilt clothing takes the library's accessories in place of the model's own.
+	if rep.Cloth != nil {
+		var meas OutfitMeasures
+		if pieces, outfitM, meas, err = buildClothAccessories(parts, replaced, sk, tubes, views); err != nil {
+			return rep, err
+		}
+		rep.Outfit = &OutfitReport{Measures: meas}
+		rep.Cloth.Accessories = replacedByAccessories(parts, replaced, pieces, sk.Pos("LeftLowerLeg")[1]+0.03)
+		if pl := pearlsFromBlobs(parts, replaced, kept, sk.Pos("Hips")[1], sk.Pos("Neck")[1]+0.02*sk.Height/1.55, outfitM.Pearl, pieces); len(pl.Parts) > 0 {
+			pieces = append(pieces, pl)
+		}
+		if c, r, ok := broochAt(pieces); ok {
+			rep.Cloth.Flattened = rep.Cloth.flattenUnder(parts, c, r, newBodySurface(first, nil, nil, nil))
+		}
+		seatTrinkets(pieces, newClothReference(parts, replaced), sk.Pos("Hips")[2])
+		outfitTop = outfitTris(pieces, true)
+	}
+	// The outfit's pieces stand in for the model's clothing: they hide the body, and the model's clothing goes but for what a generated piece keeps.
 	if len(o.Outfit) > 0 {
 		var meas OutfitMeasures
 		var ref garment.Reference
@@ -264,7 +284,12 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 			}
 		}
 	}
-	rep.Replaced = removeSkin(parts, replaced)
+	var cut []meshPiece
+	nCut := 0
+	if rep.Cloth != nil {
+		cut, nCut = rep.Cloth.cutSplits(parts, replaced)
+	}
+	rep.Replaced = removeSkin(parts, replaced) - nCut
 	rep.Covered = 0
 	for _, c := range covered {
 		if c {
@@ -292,7 +317,7 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 				break
 			}
 		}
-		if err := addOutfit(b, host, pieces, surf, cloth, rep.Outfit, o.CompactSkirt); err != nil {
+		if err := addOutfit(b, host, pieces, cut, surf, cloth, rep.Outfit, o.CompactSkirt); err != nil {
 			return rep, err
 		}
 	}

@@ -259,7 +259,14 @@ func (f *fitter) bow() []Part {
 	y := f.m.SashBottom + 0.006
 	sec := f.torsoAt(y)
 	backD := V3{0, 0, -1}
-	knot := add(V3{sec.C[0], y, sec.C[2]}, scale(backD, sec.radius(backD)+0.028))
+	depth := sec.radius(backD)
+	if f.skirtEnv == nil && f.ref != nil {
+		// Over the reference's own sash and skirt at the back, rather than the body's.
+		if t, ok := f.outerHit(V3{sec.C[0], y, sec.C[2]}, backD, 0.4); ok {
+			depth = math.Max(depth, t)
+		}
+	}
+	knot := add(V3{sec.C[0], y, sec.C[2]}, scale(backD, depth+0.028))
 	out := backD
 	var m Mesh
 	m.appendMesh(ellipsoid(knot, V3{1, 0, 0}, V3{0, 1, 0}, out, V3{0.024, 0.026, 0.016}, 6, 14))
@@ -322,10 +329,17 @@ func (f *fitter) bowTail(knot V3, sd float64) Mesh {
 			// Over the skirt: its outside at this angle and height, or the knot's depth above it.
 			a := math.Pi - math.Atan2(x, 0.12)
 			z := knot[2]
-			if f.skirtEnv != nil {
+			switch {
+			case f.skirtEnv != nil:
 				if r := f.skirtEnv(a, y); r > 0 {
 					c := f.skirtCentre(y)
 					z = math.Min(z, c[2]-math.Sqrt(math.Max(r*r-x*x, 0))-0.008)
+				}
+			case f.ref != nil:
+				// Without a built skirt, over the reference's: its outside behind the hips at this height.
+				c := f.torsoAt(math.Max(y, f.sk.Pos("Hips")[1])).C
+				if t, ok := f.outerHit(V3{knot[0] + x, y, c[2]}, V3{0, 0, -1}, 0.5); ok {
+					z = math.Min(z, c[2]-t-0.008)
 				}
 			}
 			yy := y
