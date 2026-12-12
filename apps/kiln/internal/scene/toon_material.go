@@ -66,6 +66,12 @@ type ToonBands struct {
 	// ShadowColor is the sRGB share of each light the darkest band still receives, as #rrggbb.
 	ShadowColor string  `json:"shadowColor,omitempty"`
 	Rim         float32 `json:"rim,omitempty"`
+	// Specular is the sRGB colour of a cel highlight, as #rrggbb, times each light's colour; "" draws none.
+	Specular           string  `json:"specular,omitempty"`
+	SpecularSize       float32 `json:"specularSize,omitempty"`
+	SpecularSmoothness float32 `json:"specularSmoothness,omitempty"`
+	// SpecularStrands draws the highlight as a band across strands running along the part's local Y axis, as on hair, instead of a spot.
+	SpecularStrands bool `json:"specularStrands,omitempty"`
 }
 
 // ToonOutline is a material file's outline block, its width in pixels at the render target's height.
@@ -86,6 +92,10 @@ func (l ToonLook) apply(m *scenemodel.Material) {
 	}
 	if c, ok := linearRGB(l.Toon.ShadowColor); ok {
 		m.Toon.ShadowColor = math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
+	}
+	if c, ok := linearRGB(l.Toon.Specular); ok {
+		m.Toon.Specular = math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
+		m.Toon.SpecularSize, m.Toon.SpecularSmoothness, m.Toon.SpecularStrands = clamp32(l.Toon.SpecularSize, 0, 1), clamp32(l.Toon.SpecularSmoothness, 0, 0.5), l.Toon.SpecularStrands
 	}
 	m.OutlineColor, m.OutlineWidth, m.OutlineScreen = math3d.Vec4{}, 0, false
 	if o := l.Outline; o != nil && o.Width > 0 {
@@ -280,6 +290,10 @@ func toonLookOfMaterial(m scenemodel.Material) ToonLook {
 	}
 	if sc := m.Toon.ShadowColor; sc != (math3d.Vec3{}) {
 		l.Toon.ShadowColor = srgbHex(sc.X, sc.Y, sc.Z)
+	}
+	if sp := m.Toon.Specular; sp != (math3d.Vec3{}) {
+		l.Toon.Specular = srgbHex(sp.X, sp.Y, sp.Z)
+		l.Toon.SpecularSize, l.Toon.SpecularSmoothness, l.Toon.SpecularStrands = m.Toon.SpecularSize, m.Toon.SpecularSmoothness, m.Toon.SpecularStrands
 	}
 	if m.HasOutline() && m.OutlineScreen {
 		l.Outline = &ToonOutline{Color: srgbHex(m.OutlineColor.X, m.OutlineColor.Y, m.OutlineColor.Z), Width: m.OutlineWidth}

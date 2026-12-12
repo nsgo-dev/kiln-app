@@ -114,8 +114,12 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 		case f < 0.5+b:
 			w := smoothstep(0.5-b, 0.5+b, f)
 			return [2]int{j0, j0 + 1}, [2]float64{1 - w, w}
-		default:
+		case f < 1-b:
 			return [2]int{j0 + 1, 0}, [2]float64{1, 0}
+		default:
+			// The tip passes to the tail joint, which follows the second bone, so every joint of the chain carries the lock it ends.
+			w := 0.5 * smoothstep(1-b, 1, f)
+			return [2]int{j0 + 1, j0 + 2}, [2]float64{1 - w, w}
 		}
 	}
 	for i := range h.Clumps {
