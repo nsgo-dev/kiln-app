@@ -78,7 +78,7 @@ type fingerShape struct {
 
 // fingerShapes are the index to the little finger's.
 var fingerShapes = [4]fingerShape{
-	{0.13, 0.08, 0.50, 0.061, -0.04},
+	{0.13, 0.04, 0.50, 0.061, 0},
 	{0.043, 0.02, 0.55, 0.063, 0},
 	{-0.045, -0.05, 0.52, 0.058, 0.06},
 	{-0.128, -0.11, 0.42, 0.053, 0.12},
