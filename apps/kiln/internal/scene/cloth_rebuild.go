@@ -25,9 +25,21 @@ type ClothReport struct {
 	SkinOnCloth int `json:"skinOnCloth"`
 	// Trim is the colour of the light trim lines.
 	Trim string `json:"trim"`
+	// Collar is the sailor collar drawn as vector art, when the views show one.
+	Collar *ClothCollar `json:"collar,omitempty"`
+	// Accessories counts the model's own triangles the library's accessories replaced.
+	Accessories int `json:"accessories"`
+	// Sheer counts the overskirt's triangles drawn apart as a sheer piece.
+	Sheer int `json:"sheer"`
+	// Flattened counts the vertices standing out under the brooch pressed back onto the clothing.
+	Flattened int `json:"flattened"`
 	// labels holds each cloth part's triangles' regions, -1 where a triangle keeps its texture; swatches holds where in the atlas each region's flat colour is drawn alone, or nil.
 	labels   map[int][]int
 	swatches map[int][][]float32
+	// whites holds each cloth part's lightest region's colour, sRGB.
+	whites map[int][3]float64
+	// splits are the triangles drawn apart from their parts.
+	splits []clothSplit
 }
 
 // ClothRegion is one flat colour of the rebuilt clothing.
@@ -45,8 +57,8 @@ const (
 	clothIslandArea = 2.5e-3
 )
 
-// rebuildCloth rebuilds every cloth part in place, in the concept views' colours when there are views. Pieces above neck, such as hair the reconstruction counted as clothing, keep their texture; the skirt lies between hips and knee.
-func rebuildCloth(parts []mvPart, views []*conceptView, neck, hips, knee float64) *ClothReport {
+// rebuildCloth rebuilds every cloth part in place, in the concept views' colours when there are views. Pieces above neck, such as hair the reconstruction counted as clothing, keep their texture; the skirt lies between waist and knee, its wave band below hips.
+func rebuildCloth(parts []mvPart, views []*conceptView, neck, waist, hips, knee float64) *ClothReport {
 	rep := &ClothReport{}
 	skin := srgbLab(skinColour(parts))
 	for i := range parts {
@@ -57,7 +69,7 @@ func rebuildCloth(parts []mvPart, views []*conceptView, neck, hips, knee float64
 		}
 		rep.Dropped += dropClothShards(mp)
 		smoothClothNormals(mp)
-		redrawCloth(parts, i, views, neck, hips, knee, skin, rep)
+		redrawCloth(parts, i, views, neck, waist, hips, knee, skin, rep)
 	}
 	return rep
 }
@@ -325,7 +337,7 @@ func waveCrest(length float64) float64 {
 }
 
 // redrawCloth labels each triangle with one of clothRegions flat colours, cleans the labels over the surface and redraws the part's texels in them. With concept views the colours are the concept's, read where a view sees the clothing and carried over the surface to where none does; without, they are the reconstruction's own, its baked light evened out. Light trim lines on the coloured cloth above hips are kept from the old texture, and the most saturated colour below hips carries a drawn wave band along its lower edge. Every part that shared the old texture shares the new one, so the skin the body leaves on the clothing, mapped onto the clothing's texels, takes its colours.
-func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee float64, skin clothLab, rep *ClothReport) {
+func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, waist, hips, knee float64, skin clothLab, rep *ClothReport) {
 	mp := &parts[ci]
 	p := &mp.d.Parts[mp.pi]
 	m := &p.Mesh
@@ -750,6 +762,11 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 		flat[k] = nrgba(labSRGB(c))
 	}
 	trimCol := nrgba(labSRGB(trimLab))
+	// The sailor collar, drawn apart as vector art, replaces the trim read off the old texture.
+	var collar map[int]bool
+	if len(views) > 0 {
+		collar = drawCollar(parts, ci, tris, views, neck, label, area, centre, above, flat, trimCol, rep)
+	}
 	// The wave band: the most saturated blue-green colour of the skirt, along its lower edge.
 	wave := -1
 	for ti := range tris {
@@ -1039,6 +1056,17 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 			label[ti] = best
 		}
 	}
+	// The overskirt is drawn apart, sheer and in one colour.
+	if len(views) > 0 {
+		white := -1
+		for k, c := range cent {
+			if slices.Contains(label, k) && (white < 0 || c[0]-2*chroma(c) > cent[white][0]-2*chroma(cent[white])) {
+				white = k
+			}
+		}
+		sheer := sheerSplit(mp, ci, tris, label, centre, area, knee, waist, wave, white, flat, rep)
+		evenSkirt(tris, label, centre, sheer, inBand, knee, waist, wave, white)
+	}
 	// Draw: the old texture stays under every part that shares it but the clothing's texels.
 	out := image.NewNRGBA(image.Rect(0, 0, W, H))
 	for y := 0; y < H; y++ {
@@ -1112,7 +1140,7 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 					cover[i] = math.Max(cover[i], clamp01((waveStroke-waveDist(s, d, waveLen))/px+0.5))
 				}
 			})
-		case centre[ti][1] >= hips && cent[k][1] < -0.006 && chroma(cent[k]) > 0.025 && cent[k][0] < 0.82:
+		case collar == nil && centre[ti][1] >= hips && cent[k][1] < -0.006 && chroma(cent[k]) > 0.025 && cent[k][0] < 0.82:
 			ref := evened[ti]
 			for _, i := range texels[ti] {
 				if t := at(i); t[0] > ref[0]+0.08 && chroma(t) < 0.6*chroma(ref) {
@@ -1195,6 +1223,19 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 		rep.labels, rep.swatches = map[int][]int{}, map[int][][]float32{}
 	}
 	rep.labels[ci], rep.swatches[ci] = labs, swatch
+	// The lightest colour in use, the clothing's white.
+	white := -1
+	for k, c := range cent {
+		if slices.Contains(labs, k) && (white < 0 || c[0] > cent[white][0]) {
+			white = k
+		}
+	}
+	if rep.whites == nil {
+		rep.whites = map[int][3]float64{}
+	}
+	if white >= 0 {
+		rep.whites[ci] = labSRGB(cent[white])
+	}
 	// Bleed the clothing's charts outward into texels no part uses, so filtering never reaches the old colours.
 	for pass := 0; pass < 4; pass++ {
 		var grow []int

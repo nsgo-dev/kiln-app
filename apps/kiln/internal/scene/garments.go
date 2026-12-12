@@ -282,8 +282,8 @@ func garmentLook(cloth scenemodel.Material) ToonLook {
 	return l
 }
 
-// addOutfit adds the pieces as drawables beside host's, skinned to host's skin: a piece bound to the body takes the body's weights nearest each vertex, a rigid one its bone's alone, and the skirt hangs from the rig's skirt chains. cloth is the model's clothing material, whose toon look the pieces take. It reports the rigid vertices and those of them bound to more than one bone.
-func addOutfit(b *scenemodel.Built, host *scenemodel.Drawable, pieces []garment.Piece, surf *bodySurface, cloth scenemodel.Material, rep *OutfitReport, compact bool) error {
+// addOutfit adds the pieces, and the pieces cut from the model's own clothing, as drawables beside host's, skinned to host's skin: a piece bound to the body takes the body's weights nearest each vertex, a rigid one its bone's alone, the skirt hangs from the rig's skirt chains, and a cut piece keeps the weights it had. cloth is the model's clothing material, whose toon look the pieces take. It reports the rigid vertices and those of them bound to more than one bone.
+func addOutfit(b *scenemodel.Built, host *scenemodel.Drawable, pieces []garment.Piece, cut []meshPiece, surf *bodySurface, cloth scenemodel.Material, rep *OutfitReport, compact bool) error {
 	skin := host.Skin
 	byName := map[string]uint16{}
 	for i, j := range skin.Joints {
@@ -498,6 +498,33 @@ func addOutfit(b *scenemodel.Built, host *scenemodel.Drawable, pieces []garment.
 			b.Meshes++
 		}
 	}
+	for _, mc := range cut {
+		d, inv, err := drawable(mc.mat.Alpha < 1)
+		if err != nil {
+			return err
+		}
+		var mesh render3d.Mesh
+		for v, p := range mc.pos {
+			mesh.Positions = append(mesh.Positions, inv.TransformPoint(v32(p)))
+			n, _ := normalToWorld(inv, v32(mc.nrm[v]))
+			mesh.Normals = append(mesh.Normals, n)
+			mesh.UVs = append(mesh.UVs, math3d.Vec2{X: mc.uv[v][0], Y: mc.uv[v][1]})
+			mesh.Indices = append(mesh.Indices, uint32(v))
+		}
+		mat := garmentMat(mc.mat, look)
+		id, ok := mats[mat.Name]
+		if !ok {
+			matID++
+			id = matID
+			mats[mat.Name] = id
+			b.Materials++
+		}
+		meshID++
+		d.Parts = append(d.Parts, scenemodel.Part{Mesh: mesh, MeshID: meshID, MaterialID: id, Skin: &scenemodel.PartSkin{Joints: slices.Clone(mc.joints), Weights: slices.Clone(mc.weights)}, Material: mat})
+		b.Meshes++
+		rep.Parts++
+		rep.Triangles += len(mc.pos) / 3
+	}
 	return nil
 }
 
@@ -538,7 +565,8 @@ func garmentMat(gm garment.Material, look ToonLook) scenemodel.Material {
 		m.DoubleSided = false
 	}
 	l := look
-	if gm.Outline == 0 {
+	// NSGo Game draws no outline round a blended surface, so a sheer piece's look has none: one would not match the material it draws, and the exported file would carry the piece without its toon look.
+	if gm.Outline == 0 || gm.Alpha < 1 {
 		l.Outline = nil
 	} else if l.Outline != nil {
 		o := *l.Outline
