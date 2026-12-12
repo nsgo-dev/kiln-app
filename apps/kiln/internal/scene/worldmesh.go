@@ -15,7 +15,7 @@ import (
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 )
 
-// WorldMesh is the triangles an object draws at the current pose, in world space, with vertices welded by position as AnalyzeTopology welds them.
+// WorldMesh is the triangles an object draws at the current pose, in world space, with vertices welded by position unless a caller requests the original cloth topology.
 type WorldMesh struct {
 	Object string
 	Verts  [][3]float64
@@ -70,6 +70,25 @@ func (b *worldMeshBuilder) add(d *scenemodel.Drawable) {
 // WorldMeshes returns one WorldMesh per visible object that draws triangles, owned as AnalyzeTopology owns them (the drawable's object, else its node's name), in the order the scene first draws each.
 func WorldMeshes(s *Scene) []WorldMesh {
 	return worldMeshes(s, "")
+}
+
+// ClothWorldMesh preserves the original grid indices, including collapsed faces. Position welding would make the reported face IDs change during playback.
+func ClothWorldMesh(c *scenemodel.Cloth) WorldMesh {
+	d := c.Drawable
+	if d == nil || d.Node == nil || !nodeChainVisible(d.Node) || len(d.Parts) != 1 {
+		return WorldMesh{}
+	}
+	var joints []math3d.Mat4
+	positions := partWorldPositions(d, 0, &joints)
+	indices := d.Parts[0].Mesh.Indices
+	m := WorldMesh{Object: c.Object, Verts: make([][3]float64, len(positions)), Tris: make([][3]int32, len(indices)/3)}
+	for i, v := range positions {
+		m.Verts[i] = [3]float64{float64(v.X), float64(v.Y), float64(v.Z)}
+	}
+	for i := range m.Tris {
+		m.Tris[i] = [3]int32{int32(indices[3*i]), int32(indices[3*i+1]), int32(indices[3*i+2])}
+	}
+	return m
 }
 
 // ObjectWorldMesh evaluates just one visible object's triangles, excluding separately owned children.

@@ -45,19 +45,25 @@ type animContactsInfo struct {
 	ClothIntersections []animClothIntersect `json:"clothIntersections,omitempty"`
 }
 
+type clothCrossing struct {
+	Triangles [2]int    `json:"triangles"`
+	Point     scene.Vec `json:"point"`
+}
+
 // animClothIntersect counts strict crossings between nonadjacent cloth triangles. Point is a world-space witness at the first peak time. Frames include the time up to the next output sample.
 type animClothIntersect struct {
-	Object   string    `json:"object"`
-	Frames   [][2]int  `json:"frames"`
-	MaxPairs int       `json:"maxPairs"`
-	MaxFrame int       `json:"maxFrame"`
-	MaxTime  float64   `json:"maxTimeSeconds"`
-	Point    scene.Vec `json:"point"`
-	frames   []int
+	Object        string          `json:"object"`
+	Frames        [][2]int        `json:"frames"`
+	MaxPairs      int             `json:"maxPairs"`
+	MaxFrame      int             `json:"maxFrame"`
+	MaxTime       float64         `json:"maxTimeSeconds"`
+	Point         scene.Vec       `json:"point"`
+	PeakCrossings []clothCrossing `json:"peakCrossings"`
+	frames        []int
 }
 
 func (h *animClothIntersect) measure(m scene.WorldMesh, frame int, at time.Duration) {
-	pairs, point := toPolyMesh(m).SelfIntersections()
+	pairs, hits := toPolyMesh(m).IndexedCrossings()
 	if pairs == 0 {
 		return
 	}
@@ -65,7 +71,11 @@ func (h *animClothIntersect) measure(m scene.WorldMesh, frame int, at time.Durat
 		h.frames = append(h.frames, frame)
 	}
 	if pairs > h.MaxPairs {
-		h.MaxPairs, h.MaxFrame, h.MaxTime, h.Point = pairs, frame, at.Seconds(), v6(point)
+		h.MaxPairs, h.MaxFrame, h.MaxTime, h.Point = pairs, frame, at.Seconds(), v6(hits[0].Point)
+		h.PeakCrossings = h.PeakCrossings[:0]
+		for _, hit := range hits {
+			h.PeakCrossings = append(h.PeakCrossings, clothCrossing{Triangles: hit.Faces, Point: v6(hit.Point)})
+		}
 	}
 }
 
@@ -311,7 +321,7 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 				f.moved = true
 			}
 			if h := cloth[f.id]; f.moved && h != nil {
-				h.measure(m, n, c.Time(n))
+				h.measure(scene.ClothWorldMesh(sc.Built.Cloths[f.id]), n, c.Time(n))
 			}
 			frame[f.id] = f
 			ids = append(ids, f.id)
@@ -486,7 +496,7 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 		h.Frames = diag.Ranges(h.frames)
 		info.ClothIntersections = append(info.ClothIntersections, *h)
 		ds = append(ds, c.Warning(diag.CodeClothSelfIntersect, id,
-			fmt.Sprintf("cloth %q crosses itself in %d of %d frame intervals, up to %d triangle pairs at %s s (frame %d) near %s", id, len(h.frames), c.Frames, h.MaxPairs, num(h.MaxTime), h.MaxFrame, fmtVec(h.Point)),
+			fmt.Sprintf("cloth %q crosses itself in %d of %d frame intervals, up to %d triangle pairs at %s s (frame %d) near %s (triangles %d and %d)", id, len(h.frames), c.Frames, h.MaxPairs, num(h.MaxTime), h.MaxFrame, fmtVec(h.Point), h.PeakCrossings[0].Triangles[0], h.PeakCrossings[0].Triangles[1]),
 			"check cloth3d.selfContact and particleRadius, try sweptSelfContact for fast folds, then adjust pins, wind or bending stiffness", h.frames))
 	}
 	var sds []diag.Diagnostic
@@ -573,7 +583,7 @@ func measureClothInterval(c *anim.Clip, sc *scene.Scene, hits map[string]*animCl
 			if float64(sheet.Steps()) <= math.Floor(float64(at)*sheet.Rate/float64(time.Second)) {
 				continue
 			}
-			m := scene.ObjectWorldMesh(sc, sheet.Object)
+			m := scene.ClothWorldMesh(sheet)
 			if len(m.Tris) > 0 {
 				hits[sheet.Object].measure(m, frame, next)
 			}
