@@ -223,6 +223,9 @@ func armTube(sk *Skeleton, k int) Tube {
 	return t
 }
 
+// fingerFlat is a finger's half width across the hand, along its rings' V toward the thumb, as a share of its radius through the palm.
+const fingerFlat = 0.66
+
 // fingerTube lofts a finger along pl, its base and three joints and tip, with radius r at its base tapering toward the tip; bones names its three bones by prefix and suffixes. Its first ring lies inside the palm, and a dome closes its tip.
 func fingerTube(name, prefix string, segs []string, pl [4]V3, hf HandFrame, r float64, hint V3) Tube {
 	t := Tube{Name: name, Ring: fingerRing}
@@ -237,7 +240,8 @@ func fingerTube(name, prefix string, segs []string, pl [4]V3, hf HandFrame, r fl
 				// The knuckles stand a little proud of the finger's length.
 				rr *= 1.04
 			}
-			t.Stations = append(t.Stations, Station{C: c, A: rr, B: 0.88 * rr, N: 2, Bone: prefix + segs[seg], T: f})
+			// Narrower across the hand than through it, so neighbouring fingers part along their length rather than reading as one mitten.
+			t.Stations = append(t.Stations, Station{C: c, A: rr, B: fingerFlat * rr, N: 2, Bone: prefix + segs[seg], T: f})
 		}
 	}
 	dl := norm(sub(pl[3], pl[2]))
