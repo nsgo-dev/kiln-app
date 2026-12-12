@@ -85,7 +85,11 @@ func (p *characterRun) textureStep() (characterStep, error) {
 // toonStep splits the model into face, skin, hair and cloth, each with a toon material of its own, before the rig, so every later file carries them.
 func (p *characterRun) toonStep() (characterStep, error) {
 	out := p.file("-toon.glb")
-	return p.chainStep(stepToon, out, "", []string{"mesh", p.cur, "-o", out, "-toon"})
+	args := []string{"mesh", p.cur, "-o", out, "-toon"}
+	if f := p.c.Game.ToonFlat; f != nil {
+		args = append(args, "-toon-flat", num(*f))
+	}
+	return p.chainStep(stepToon, out, "", args)
 }
 
 // rigReport is the file the rig step keeps kiln rig's report in, which the review step frames the face from.
@@ -109,6 +113,9 @@ func (p *characterRun) rigStep() (characterStep, error) {
 		}
 		if p.c.Parts.ClothFrom != "" {
 			args = append(args, "-cloth-from", p.c.Parts.ClothFrom)
+		}
+		if p.c.KeepsSurface() {
+			args = append(args, "-body-keep-surface")
 		}
 		inputs = append(inputs, front, back)
 	}
@@ -148,6 +155,10 @@ func (p *characterRun) expressionsStep() (characterStep, error) {
 			parts = append(parts, "-hair-parts", back, "-hair-kinds", strings.Join(p.c.HairKindsOf(), ","))
 			if from := p.c.HairFrom(); from != gen.HairSources[0] {
 				parts = append(parts, "-hair-from", from)
+			}
+			// Over the model's own surface the face is only measured, to place the hair's chains along the model's locks, and the painted face keeps its decals.
+			if p.c.KeepsSurface() {
+				parts = append(parts, "-parts-keep-surface")
 			}
 			inputs = append(inputs, back)
 		}

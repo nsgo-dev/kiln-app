@@ -187,3 +187,46 @@ func TestRepairHairClosesHolesAndCutsTeeth(t *testing.T) {
 		}
 	}
 }
+
+// TestWeighPointsFollowsTheLocks weights the generated hair's own vertices as the rebuilt cap is weighted: the crown stays on the head, a lock's end swings with the chain's last joint, and every weight pair sums to one.
+func TestWeighPointsFollowsTheLocks(t *testing.T) {
+	sp := testSpec()
+	sp.Mesh = testMeshHair()
+	h, err := FromMesh(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pts []V3
+	for _, tr := range sp.Mesh.Tris {
+		pts = append(pts, tr[:]...)
+	}
+	bones, weights := h.WeighPoints(pts)
+	if len(bones) != len(pts) || len(weights) != len(pts) {
+		t.Fatalf("%d bones and %d weights for %d points", len(bones), len(weights), len(pts))
+	}
+	top, low := 0, 0
+	for v, p := range pts {
+		if s := weights[v][0] + weights[v][1]; math.Abs(s-1) > 1e-6 {
+			t.Fatalf("point %d's weights sum to %g", v, s)
+		}
+		for k, b := range bones[v] {
+			if weights[v][k] > 0 && (b < 0 || b > len(h.Chains)*chainJoints) {
+				t.Fatalf("point %d weighs on bone %d of %d", v, b, len(h.Chains)*chainJoints)
+			}
+		}
+		// The crown, over the head's middle, is the head's; the hem, at the locks' ends, a chain's.
+		switch {
+		case p[1] > world(headCX, 150, 0)[1]+0.08:
+			if bones[v][0] != 0 || weights[v][0] < 0.99 {
+				top++
+			}
+		case p[1] < world(headCX, 150, 0)[1]-0.06:
+			if bones[v][0] == 0 && weights[v][0] > 0.5 {
+				low++
+			}
+		}
+	}
+	if top > 0 || low > 0 {
+		t.Errorf("%d crown points swing with a chain and %d hem points stay on the head", top, low)
+	}
+}

@@ -65,7 +65,21 @@ type CharacterParts struct {
 	OutfitFit string `yaml:"outfitFit"`
 	// ClothFrom says what the clothing is rebuilt from: ClothFromMesh rebuilds the generated model's own clothing as clean cel clothing.
 	ClothFrom string `yaml:"clothFrom"`
+	// Surface says whose surfaces the character shows: SurfaceParts the parts' own, SurfaceModel the generated model's textured ones, which the parts then only rig.
+	Surface string `yaml:"surface"`
 }
+
+// The values parts.surface takes.
+const (
+	SurfaceParts = "parts"
+	SurfaceModel = "model"
+)
+
+// Surfaces are the values parts.surface takes, the default first.
+var Surfaces = []string{SurfaceParts, SurfaceModel}
+
+// KeepsSurface reports whether the parts only rig the generated model's own textured skin, face, hair and clothing rather than replace them.
+func (c *Character) KeepsSurface() bool { return c.Parts.Surface == SurfaceModel }
 
 // OutfitPieces are the pieces parts.outfit names: the garment library's, and generated, which keeps the generated model's clothing where no library piece stands in for it.
 var OutfitPieces = append(slices.Clone(garment.Pieces), scene.PieceGenerated)
@@ -155,8 +169,10 @@ type CharacterGame struct {
 	Chains      []string  `yaml:"chains"`
 	Expressions []string  `yaml:"expressions"`
 	Look        string    `yaml:"look"`
-	Clips       []string  `yaml:"clips"`
-	Export      []string  `yaml:"export"`
+	// ToonFlat is the share by which the toon look's base colour moves to a delit cel albedo, kiln mesh -toon-flat; nil keeps its default.
+	ToonFlat *float64 `yaml:"toonFlat"`
+	Clips    []string `yaml:"clips"`
+	Export   []string `yaml:"export"`
 	// Authors go into the .vrm's meta, which VRM requires to name at least one.
 	Authors []string `yaml:"authors"`
 	// ExpressionsDefaulted records that game.expressions was left out, so kiln character may add vrm when the model's face is painted in its texture.
@@ -372,6 +388,9 @@ func parseGame(c *Character, bad func(field, fix, format string, args ...any)) {
 	if !slices.Contains(GameLooks, g.Look) {
 		bad("game.look", "use "+strings.Join(GameLooks, " or "), "unknown look %q", g.Look)
 	}
+	if f := g.ToonFlat; f != nil && (*f < 0 || *f > 1 || g.Look != "toon") {
+		bad("game.toonFlat", "give a share from 0 to 1, with the toon look", "toonFlat %g is outside 0-1 or the look is not toon", *f)
+	}
 	if g.Clips == nil {
 		g.Clips = slices.Clone(DefaultGameClips)
 	}
@@ -393,6 +412,7 @@ func parseParts(c *Character, bad func(field, fix, format string, args ...any)) 
 	parseBody(c, bad)
 	parseHair(c, bad)
 	parseOutfit(c, bad)
+	parseSurface(c, bad)
 	f := c.Parts.Face
 	if f == nil {
 		return
@@ -416,6 +436,33 @@ func parseParts(c *Character, bad func(field, fix, format string, args ...any)) 
 	}
 	if c.Game.Expressions != nil && len(c.Game.Expressions) == 0 && !c.Game.ExpressionsDefaulted {
 		bad("parts.face", "leave game.expressions out or list a set, or drop parts.face", "parts.face is built in the expressions step, and game.expressions is []")
+	}
+}
+
+// parseSurface checks parts.surface: keeping the model's surfaces, the parts rig them, so the body must be there and nothing may replace the clothing or rebuild the hair's surface.
+func parseSurface(c *Character, bad func(field, fix, format string, args ...any)) {
+	pt := &c.Parts
+	if pt.Surface == "" {
+		pt.Surface = SurfaceParts
+	}
+	if !slices.Contains(Surfaces, pt.Surface) {
+		bad("parts.surface", "use "+strings.Join(Surfaces, " or "), "parts.surface is %q", pt.Surface)
+		return
+	}
+	if pt.Surface != SurfaceModel {
+		return
+	}
+	switch {
+	case pt.Body == nil:
+		bad("parts.surface", "add parts.body: {}, whose skeleton and weights the model's surface takes", "parts.surface: model rigs the model with the template body, and parts.body is absent")
+	case pt.Outfit != nil || pt.ClothFrom != "":
+		bad("parts.surface", "drop parts.outfit and parts.clothFrom", "parts.surface: model keeps the model's clothing, which parts.outfit and parts.clothFrom replace")
+	}
+	if pt.Face != nil && len(pt.Hair) == 0 {
+		bad("parts.face", "add parts.hair: [{from: mesh}], or drop parts.face", "parts.surface: model keeps the model's painted face, which parts.face only measures to hang the hair's chains, and parts.hair is absent")
+	}
+	if len(pt.Hair) > 0 && (c.HairFrom() != "mesh" || len(c.HairKindsOf()) > 0) {
+		bad("parts.hair", "use hair: [{from: mesh}]", "parts.surface: model rigs the model's own hair along its locks, which needs parts.hair from: mesh without kinds")
 	}
 }
 
@@ -669,6 +716,7 @@ var characterFormat = sync.OnceValues(func() (*formspec.Format, error) {
 			"CharacterParts.outfit":     {Type: formspec.List(formspec.Enum(OutfitPieces...)), Doc: "experimental: build these garments over the template body from a piece library, fitted to the front and back views, in place of the model's clothing; generated keeps the model's clothing no piece covers"},
 			"CharacterParts.clothFrom":  {Enum: ClothFroms, Doc: "experimental: mesh rebuilds the generated model's own clothing as clean cel clothing, its shards dropped, its shading smoothed and its texture redrawn in flat colours with clean trim; needs parts.body, not parts.outfit"},
 			"CharacterParts.outfitFit":  {Enum: OutfitFits, Doc: "experimental: mesh shapes the outfit's pieces after the generated model's clothing, its volume, hems, folds and sizes, keeping their clean meshes and colours; needs parts.outfit and source.mesh or a generated model"},
+			"CharacterParts.surface":    {Default: SurfaceParts, Enum: Surfaces, Doc: "experimental: model keeps the generated model's own textured skin, face, hair and clothing, which the parts only rig: parts.body gives them its skeleton and weights, and parts.hair from: mesh hangs its chains along the model's own locks; needs parts.body, not parts.outfit or parts.clothFrom"},
 			"CharacterParts.face":       {Doc: "build the face from a head template and the front view's eyes, brows and mouth, with eye and jaw bones and every VRM expression, in place of the model's face"},
 			"CharacterParts.hair":       {Doc: "build the hair from the front and back views as anime clumps on the face parts' head, one per tip the views show, with a cel hair material and a spring chain down each clump, in place of the model's hair; needs parts.face and source.views.back"},
 			"CharacterHair.kind":        {Enum: HairKinds, Doc: "the ahoge, the fringe, the side locks or the back layers; with from: mesh, leave it out to keep every kind"},
@@ -687,6 +735,7 @@ var characterFormat = sync.OnceValues(func() (*formspec.Format, error) {
 			"CharacterGame.chains":      {Type: words, Default: "[hair,skirt]", Doc: "secondary bone chains kiln rig adds; [] adds none"},
 			"CharacterGame.expressions": {Type: words, Default: "[visemes,arkit]", Doc: "face shape sets, with vrm first when left out and the face is painted in the texture; [] adds none"},
 			"CharacterGame.look":        {Default: DefaultGameLook, Enum: GameLooks},
+			"CharacterGame.toonFlat":    {Default: "1", Doc: "with the toon look, the share (0-1) by which the base colour moves to a delit cel albedo; 0 keeps the painted shading, sheen and highlights of the projected views"},
 			"CharacterGame.clips":       {Type: formspec.List(formspec.Enum(GameClips...)), Default: "[idle,idle_alt,walk,run,jump,attack1,attack2,hit,cast]", Doc: "motions written into the rig, attack the same swing as attack1 under the older name; [] writes none"},
 			"CharacterGame.export":      {Type: formspec.List(formspec.Enum(GameExports...)), Default: "[glb,vrm,usd]", Doc: "deliverables in export/: glb with LODs, vrm, and usd, a glTF for Apple's USDZ converter"},
 		},

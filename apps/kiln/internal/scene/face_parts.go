@@ -60,73 +60,14 @@ func isFacePartsName(name string) bool { return name == facePartsName }
 
 // AddFaceParts replaces the model's face with the parts design's: a head template fitted to the model's head, its eyes, lashes, brows and mouth drawn from the concept's front view, concept, as meshes of their own on a crisp atlas, moved by the shapes of sets on themselves alone; blush paints the concept's blush on the skin. The model's hair and body stay; the face triangles the template covers go.
 func AddFaceParts(b *scenemodel.Built, concept image.Image, sets []string, blush bool) ([]AddedShape, *FacePartsReport, error) {
-	cf, err := faceart.Detect(concept)
-	if err != nil {
-		return nil, nil, fmt.Errorf("face parts: the concept's face: %w", err)
-	}
-	cf.Symmetrize()
-	cf.LowerBrows()
-	cf.RoundInnerCorners()
-	if !blush {
-		cf.BlushR = 0
-	}
-	m := restFaceMesh(b)
-	hf, err := paintedHead(b, m.world)
-	if err != nil {
-		return nil, nil, fmt.Errorf("face parts: %w", err)
-	}
-	hgt := hf.top - hf.neck
-	px := hgt / 720
-	half := 0.75 * hgt
-	top := hf.top + 0.02*hgt
-	w, h := int(math.Ceil(2*half/px)), int(math.Ceil((top-hf.neck+rasterBelow*hgt)/px))
-	r := newFaceRaster(hf.cx-half, top, px, w, h)
-	r.draw(m, hf.neck-rasterBelow*hgt, top, false)
-	faceIdx, hairIdx := frontParts(r, hf)
-	if faceIdx < 0 {
-		return nil, nil, errors.New("face parts: no surface faces forward between the eyes")
-	}
-	if hairIdx >= 0 {
-		cf.TintBrows(partColor(r, hairIdx))
-	}
-	// The face alone, wherever the hair hides it, for the head's depth.
-	only := &faceMesh{parts: []drawablePart{m.parts[faceIdx]}, world: [][][3]float64{m.world[faceIdx]}, normals: [][][3]float64{m.normals[faceIdx]}}
-	rf := newFaceRaster(r.x0, r.y0, px, w, h)
-	rf.draw(only, hf.neck-rasterBelow*hgt, top, false)
-	rep := &FacePartsReport{}
-	fr, iou, err := registerConceptHead(r, rf, concept, cf, hf)
+	f, err := fitFaceKit(b, concept, blush)
 	if err != nil {
 		return nil, nil, err
 	}
-	// The silhouettes place the face's height and size; across, the eyes straddle the head joint, as on any character built facing front, however the hair falls to one side.
-	mid := (fr.World(cf.Eyes[0].Center())[0] + fr.World(cf.Eyes[1].Center())[0]) / 2
-	fr.A[2] += hf.cx - mid
-	rep.Frame, rep.IoU = fr.A, round4Topo(iou)
-	shape, chin, crown, hairline, err := measureHeadShape(r, rf, fr, cf, hf)
-	if err != nil {
-		return nil, nil, err
-	}
-	rep.Chin, rep.Crown, rep.Hairline = r6s(chin), r6s(crown), r6s(hairline)
-	kit, err := faceart.NewKit(faceart.KitSpec{Face: cf, Frame: fr, Shape: shape})
-	if err != nil {
-		return nil, nil, fmt.Errorf("face parts: %w", err)
-	}
-	if err := kit.Fits(); err != nil {
-		return nil, nil, err
-	}
-	for k, at := range []*[2]float64{&rep.EyeRight, &rep.EyeLeft} {
-		c := fr.World(cf.Eyes[k].Center())
-		*at = [2]float64{r6s(c[0]), r6s(c[1])}
-	}
-	mc := fr.World(cf.Mouth.Center)
-	rep.Mouth = [2]float64{r6s(mc[0]), r6s(mc[1])}
+	m, r, cf, fr, kit, rep, chin, hairline, faceIdx, hairIdx, skin := f.m, f.r, f.cf, f.fr, f.kit, f.rep, f.chin, f.hairline, f.faceIdx, f.hairIdx, f.skin
 	rest := make([][]faceart.V3, len(kit.Parts))
 	for i, p := range kit.Parts {
 		rest[i] = p.Pos
-	}
-	skin := slices.Clone(kit.Parts[0].Pos)
-	if hairIdx >= 0 {
-		rep.Conformed = conformUnderHair(skin, kit.Head.Spec.Origin, m.world[hairIdx], m.parts[hairIdx])
 	}
 	boxes := [][4]float64{eyeRegion(cf, fr), mouthRegion(cf, fr)}
 	for i := range m.parts {
@@ -159,6 +100,89 @@ func AddFaceParts(b *scenemodel.Built, concept image.Image, sets []string, blush
 		return nil, nil, err
 	}
 	return added, rep, nil
+}
+
+// faceFit is the head template fitted to a model's head and registered to the concept's front view, before anything of the model changes.
+type faceFit struct {
+	m                *faceMesh
+	r                *faceRaster
+	cf               *faceart.Face
+	fr               faceart.Frame
+	kit              *faceart.Kit
+	rep              *FacePartsReport
+	chin, hairline   float64
+	faceIdx, hairIdx int
+	// skin is the template's head skin, moved under the model's hair where it pokes through.
+	skin []faceart.V3
+}
+
+// fitFaceKit registers the concept's front view to the model's head and fits the head template to it, leaving b unchanged.
+func fitFaceKit(b *scenemodel.Built, concept image.Image, blush bool) (*faceFit, error) {
+	cf, err := faceart.Detect(concept)
+	if err != nil {
+		return nil, fmt.Errorf("face parts: the concept's face: %w", err)
+	}
+	cf.Symmetrize()
+	cf.LowerBrows()
+	cf.RoundInnerCorners()
+	if !blush {
+		cf.BlushR = 0
+	}
+	m := restFaceMesh(b)
+	hf, err := paintedHead(b, m.world)
+	if err != nil {
+		return nil, fmt.Errorf("face parts: %w", err)
+	}
+	hgt := hf.top - hf.neck
+	px := hgt / 720
+	half := 0.75 * hgt
+	top := hf.top + 0.02*hgt
+	w, h := int(math.Ceil(2*half/px)), int(math.Ceil((top-hf.neck+rasterBelow*hgt)/px))
+	r := newFaceRaster(hf.cx-half, top, px, w, h)
+	r.draw(m, hf.neck-rasterBelow*hgt, top, false)
+	faceIdx, hairIdx := frontParts(r, hf)
+	if faceIdx < 0 {
+		return nil, errors.New("face parts: no surface faces forward between the eyes")
+	}
+	if hairIdx >= 0 {
+		cf.TintBrows(partColor(r, hairIdx))
+	}
+	// The face alone, wherever the hair hides it, for the head's depth.
+	only := &faceMesh{parts: []drawablePart{m.parts[faceIdx]}, world: [][][3]float64{m.world[faceIdx]}, normals: [][][3]float64{m.normals[faceIdx]}}
+	rf := newFaceRaster(r.x0, r.y0, px, w, h)
+	rf.draw(only, hf.neck-rasterBelow*hgt, top, false)
+	rep := &FacePartsReport{}
+	fr, iou, err := registerConceptHead(r, rf, concept, cf, hf)
+	if err != nil {
+		return nil, err
+	}
+	// The silhouettes place the face's height and size; across, the eyes straddle the head joint, as on any character built facing front, however the hair falls to one side.
+	mid := (fr.World(cf.Eyes[0].Center())[0] + fr.World(cf.Eyes[1].Center())[0]) / 2
+	fr.A[2] += hf.cx - mid
+	rep.Frame, rep.IoU = fr.A, round4Topo(iou)
+	shape, chin, crown, hairline, err := measureHeadShape(r, rf, fr, cf, hf)
+	if err != nil {
+		return nil, err
+	}
+	rep.Chin, rep.Crown, rep.Hairline = r6s(chin), r6s(crown), r6s(hairline)
+	kit, err := faceart.NewKit(faceart.KitSpec{Face: cf, Frame: fr, Shape: shape})
+	if err != nil {
+		return nil, fmt.Errorf("face parts: %w", err)
+	}
+	if err := kit.Fits(); err != nil {
+		return nil, err
+	}
+	for k, at := range []*[2]float64{&rep.EyeRight, &rep.EyeLeft} {
+		c := fr.World(cf.Eyes[k].Center())
+		*at = [2]float64{r6s(c[0]), r6s(c[1])}
+	}
+	mc := fr.World(cf.Mouth.Center)
+	rep.Mouth = [2]float64{r6s(mc[0]), r6s(mc[1])}
+	skin := slices.Clone(kit.Parts[0].Pos)
+	if hairIdx >= 0 {
+		rep.Conformed = conformUnderHair(skin, kit.Head.Spec.Origin, m.world[hairIdx], m.parts[hairIdx])
+	}
+	return &faceFit{m: m, r: r, cf: cf, fr: fr, kit: kit, rep: rep, chin: chin, hairline: hairline, faceIdx: faceIdx, hairIdx: hairIdx, skin: skin}, nil
 }
 
 // restFaceMesh is every visible part of b at rest in world space.

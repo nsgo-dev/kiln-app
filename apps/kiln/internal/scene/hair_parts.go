@@ -253,14 +253,23 @@ func headSkin(b *scenemodel.Built) (*scenemodel.Skin, int, error) {
 
 // addHairDrawable adds the hair's joints under the head and its meshes as one drawable on the head's skin: the clumps, the cap under them and the pin.
 func addHairDrawable(b *scenemodel.Built, sk *scenemodel.Skin, head int, hair *hairgen.Hair) (map[uint32]ToonLook, error) {
-	headNode := sk.Joints[head]
-	toBind := headNode.WorldMatrix()
-	if head < len(sk.InverseBind) {
-		toBind = toBind.Mul(sk.InverseBind[head])
+	bones, toBind, err := addHairJoints(sk, head, hair)
+	if err != nil {
+		return nil, err
 	}
 	inv, ok := toBind.Inverse()
 	if !ok {
 		return nil, errors.New("hair parts: the head's rest transform is singular")
+	}
+	return addHairMeshes(b, sk, bones, inv, hair)
+}
+
+// addHairJoints adds the hair's chains to sk under its Head joint, at index head: it returns the skin's joint for each of the hair's bones, 0 the head and then the chains' joints in order, and the transform from the bind space the skin's meshes are in to the world at rest.
+func addHairJoints(sk *scenemodel.Skin, head int, hair *hairgen.Hair) ([]int, math3d.Mat4, error) {
+	headNode := sk.Joints[head]
+	toBind := headNode.WorldMatrix()
+	if head < len(sk.InverseBind) {
+		toBind = toBind.Mul(sk.InverseBind[head])
 	}
 	for len(sk.InverseBind) < len(sk.Joints) {
 		sk.InverseBind = append(sk.InverseBind, math3d.Mat4Identity())
@@ -272,16 +281,16 @@ func addHairDrawable(b *scenemodel.Built, sk *scenemodel.Skin, head int, hair *h
 		for k, at := range ch.Joints {
 			pinv, ok := parent.WorldMatrix().Inverse()
 			if !ok {
-				return nil, errors.New("hair parts: a joint's transform is singular")
+				return nil, toBind, errors.New("hair parts: a joint's transform is singular")
 			}
 			n := scene3d.NewNode(fmt.Sprintf("Hair%d_%d", ci+1, k))
 			n.SetPosition(pinv.TransformPoint(v32(at)))
 			if err := parent.AddChild(n); err != nil {
-				return nil, err
+				return nil, toBind, err
 			}
 			jw, ok := n.WorldMatrix().Inverse()
 			if !ok {
-				return nil, errors.New("hair parts: a joint's transform is singular")
+				return nil, toBind, errors.New("hair parts: a joint's transform is singular")
 			}
 			sk.Joints = append(sk.Joints, n)
 			sk.InverseBind = append(sk.InverseBind, jw.Mul(toBind))
@@ -290,8 +299,13 @@ func addHairDrawable(b *scenemodel.Built, sk *scenemodel.Skin, head int, hair *h
 		}
 	}
 	if len(sk.Joints) > maxSkinJoints {
-		return nil, fmt.Errorf("hair parts: the rig would have %d joints, more than the %d NSGo Game skins with", len(sk.Joints), maxSkinJoints)
+		return nil, toBind, fmt.Errorf("hair parts: the rig would have %d joints, more than the %d NSGo Game skins with", len(sk.Joints), maxSkinJoints)
 	}
+	return bones, toBind, nil
+}
+
+// addHairMeshes adds the hair's meshes as one drawable on sk, bones mapping the hair's bones to its joints and inv taking world points at rest to its bind space: the clumps, the cap under them and the pin.
+func addHairMeshes(b *scenemodel.Built, sk *scenemodel.Skin, bones []int, inv math3d.Mat4, hair *hairgen.Hair) (map[uint32]ToonLook, error) {
 	var body *scenemodel.Drawable
 	for _, dr := range b.Drawables {
 		if dr != nil && dr.Skin == sk {
@@ -445,4 +459,98 @@ func dropParts(b *scenemodel.Built, parts []drawablePart, ks []int) {
 		b.Meshes--
 		b.Materials--
 	}
+}
+
+// RigHairFromMesh rigs the model's own hair, its texture and surface untouched, with the chains and colliders hairgen.FromMesh fits to it: the head template is fitted and registered to the front view as AddFaceParts does, but only measured, the clumps are traced along the hair's locks, and their chains join the skin under the Head joint while the model's hair, every part kiln mesh -toon calls hair, takes the weights of the clump nearest each vertex. Nothing is added or removed: the model keeps its painted face and hair. The report carries the colliders and face locks for the spring setup.
+func RigHairFromMesh(b *scenemodel.Built, front, back image.Image) (*HairPartsReport, error) {
+	f, err := fitFaceKit(b, front, false)
+	if err != nil {
+		return nil, fmt.Errorf("hair chains: %w", err)
+	}
+	m := f.m
+	// The model's parts by toon kind, read off their looks.
+	kinds := map[drawablePart]string{}
+	forEachModelPartLook(b, nil, func(d *scenemodel.Drawable, pi int, l ToonLook, name string) {
+		k := toonPartKind(l.Part)
+		if k == "" {
+			k = toonPartKind(name)
+		}
+		kinds[drawablePart{d, pi}] = k
+	})
+	var hairTris, body []hairgen.Tri
+	var colors [][3]hairgen.RGB
+	var hairParts []int
+	for k, dp := range m.parts {
+		p := &dp.d.Parts[dp.pi]
+		switch kinds[dp] {
+		case toonPartNames[toonHair]:
+			hairParts = append(hairParts, k)
+			hairTris = append(hairTris, worldTris(p, m.world[k])...)
+			colors = append(colors, partCornerColors(p)...)
+		case toonPartNames[toonFace]:
+			// The template's head stands in for the face, as it would once built.
+		default:
+			body = append(body, worldTris(p, m.world[k])...)
+		}
+	}
+	if len(hairParts) == 0 {
+		return nil, errors.New("hair chains: the model has no hair part; give it toon parts with kiln mesh -toon first")
+	}
+	skinPart := f.kit.Parts[0]
+	scalp := make([]hairgen.Tri, 0, len(skinPart.Tris))
+	for _, t := range skinPart.Tris {
+		scalp = append(scalp, hairgen.Tri{f.skin[t[0]], f.skin[t[1]], f.skin[t[2]]})
+	}
+	sk, head, err := headSkin(b)
+	if err != nil {
+		return nil, fmt.Errorf("hair chains: %w", err)
+	}
+	for _, j := range sk.Joints {
+		if j != nil && strings.HasPrefix(j.Name, "Hair") {
+			return nil, fmt.Errorf("hair chains: the rig already has hair chains (%s); rig it without them, as kiln rig -chains skirt does", j.Name)
+		}
+	}
+	joints := map[string]hairgen.V3{}
+	for _, name := range []string{"Head", "Neck", "Chest", "UpperChest", "LeftUpperArm", "RightUpperArm"} {
+		if p, ok := skinJointWorld(b, name); ok {
+			joints[name] = hairgen.V3{float64(p.X), float64(p.Y), float64(p.Z)}
+		}
+	}
+	rf := f.rep
+	spec := hairgen.Spec{
+		Front: front, Back: back, Frame: hairgen.Frame{A: rf.Frame}, Chin: rf.Chin, Eyes: (rf.EyeRight[1] + rf.EyeLeft[1]) / 2, Hairline: rf.Hairline,
+		Scalp: scalp, Body: body, MaxChains: max((maxSkinJoints-len(sk.Joints))/3, 0), Joints: joints,
+		Mesh: &hairgen.MeshHair{Tris: hairTris, Colors: colors},
+	}
+	hair, err := hairgen.FromMesh(spec)
+	if err != nil {
+		return nil, fmt.Errorf("hair chains: %w", err)
+	}
+	bones, _, err := addHairJoints(sk, head, hair)
+	if err != nil {
+		return nil, err
+	}
+	rep := &HairPartsReport{Report: hair.Report, Colliders: hair.Colliders, FaceLocks: []string{}}
+	for ci, ch := range hair.Chains {
+		if ch.Kind == hairgen.KindFringe || ch.Kind == hairgen.KindSide {
+			rep.FaceLocks = append(rep.FaceLocks, fmt.Sprintf("Hair%d", ci+1))
+		}
+	}
+	for _, k := range hairParts {
+		dp := m.parts[k]
+		p := &dp.d.Parts[dp.pi]
+		if p.Skin == nil || dp.d.Skin != sk {
+			continue
+		}
+		pts := make([]hairgen.V3, len(m.world[k]))
+		for v, w := range m.world[k] {
+			pts[v] = w
+		}
+		bn, bw := hair.WeighPoints(pts)
+		for v := range pts {
+			p.Skin.Joints[v] = [4]uint16{uint16(bones[bn[v][0]]), uint16(bones[bn[v][1]])}
+			p.Skin.Weights[v] = math3d.Vec4{X: float32(bw[v][0]), Y: float32(bw[v][1])}
+		}
+	}
+	return rep, nil
 }

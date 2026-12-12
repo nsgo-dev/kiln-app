@@ -279,6 +279,7 @@ func TestMeshAddShapePresets(t *testing.T) {
 	}{
 		{"unknown set", []string{head, "-add-shapes", "faces", "-o", filepath.Join(dir, "x.glb")}, `unknown shape preset "faces"`},
 		{"obj output", []string{head, "-add-shapes", "arkit", "-o", filepath.Join(dir, "x.obj")}, "needs a .glb output"},
+		{"keep surface without hair", []string{head, "-add-shapes", "arkit", "-face-parts", "front.png", "-parts-keep-surface", "-o", filepath.Join(dir, "x.glb")}, "-parts-keep-surface rigs the model's own hair"},
 	} {
 		code, _, stderr := runCapture(t, append([]string{"mesh"}, c.args...)...)
 		if code != ExitUsage || !strings.Contains(stderr, c.want) {

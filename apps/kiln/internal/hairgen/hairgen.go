@@ -66,6 +66,9 @@ type Hair struct {
 	neckR, shoulder, chin float64
 	// backCX is the back view's column the front's centre maps to.
 	backCX float64
+	// spans and weight are the rig's: each clump's swung stretch, and the bones and weights a point a share of the way down a chain takes.
+	spans  []clumpSpan
+	weight func(g int, f float64) ([2]int, [2]float64)
 	// capBottom is the cap's lowest height at each of its columns.
 	capBottom []float64
 	// mesh is the generated hair FromMesh rebuilt, which Score measures the clumps against too.

@@ -1003,3 +1003,53 @@ func TestRigCompactSkirt(t *testing.T) {
 		}
 	}
 }
+
+// TestRigBodyKeepSurface rigs a toon model with the template body's skeleton and weights but keeps its own surface: the joints the body adds (UpperChest, fingers, toes) join the skin and the skin's vertices take them, while no drawable, triangle or material is added or removed.
+func TestRigBodyKeepSurface(t *testing.T) {
+	dir := t.TempDir()
+	path := plainToonRigSource(t, dir)
+	rigged, base := rigModel(t, dir, path)
+	plain := filepath.Join(dir, "plain-only.glb")
+	if err := os.Rename(rigged, plain); err != nil {
+		t.Fatal(err)
+	}
+	kept, r := rigModel(t, dir, path, "-body", "-body-keep-surface")
+	if r.Body == nil || r.Body.Added == 0 || r.Body.Reweighted == 0 || r.Body.Quads != 0 || r.Body.Replaced != 0 || len(r.Bones) != len(base.Bones)+r.Body.Added {
+		t.Fatalf("body %+v, bones %d from %d", r.Body, len(r.Bones), len(base.Bones))
+	}
+	tris := func(glb string) (n, parts int) {
+		for _, d := range loadRestScene(t, glb).Built.Drawables {
+			for _, p := range d.Parts {
+				n += len(p.Mesh.Indices) / 3
+				parts++
+			}
+		}
+		return
+	}
+	a, ap := tris(plain)
+	if b, bp := tris(kept); a != b || ap != bp {
+		t.Fatalf("kept surface has %d triangles in %d parts, the plain rig %d in %d", b, bp, a, ap)
+	}
+	weighted := map[string]bool{}
+	for _, p := range scene.SkinPoses(loadRestScene(t, kept)) {
+		for _, s := range p.Surfaces {
+			for v, js := range s.Joints {
+				for i, j := range js {
+					if s.Weights[v][i] > 0 {
+						weighted[filepath.Base(p.Joints[j].ID)] = true
+					}
+				}
+			}
+		}
+	}
+	for _, j := range []string{"UpperChest", "LeftIndexProximal", "RightToes"} {
+		if !weighted[j] {
+			t.Errorf("no vertex weighs on %s; weighted %v", j, weighted)
+		}
+	}
+	for _, flags := range [][]string{{"-body-keep-surface"}, {"-body", "-body-keep-surface", "-outfit", "skirt"}, {"-body", "-body-keep-surface", "-cloth-from", "mesh"}} {
+		if code, _, _ := runCapture(t, append([]string{"rig", path, "-o", filepath.Join(dir, "bad.glb")}, flags...)...); code != ExitUsage {
+			t.Errorf("rig %v: exit %d, want a usage error", flags, code)
+		}
+	}
+}

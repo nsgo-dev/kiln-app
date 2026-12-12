@@ -184,6 +184,7 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 		hairPartsPath string
 		hairKinds     string
 		hairFrom      string
+		keepSurface   bool
 		toon          bool
 		toonFace      float64
 		toonRing      float64
@@ -229,6 +230,7 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 	fs.BoolVar(&faceBlush, "face-blush", true, "with -face-parts, paint the concept's blush on the face's skin")
 	fs.StringVar(&hairPartsPath, "hair-parts", "", "with -face-parts, replace the model's hair with the parts design's, from the concept's front view and this back view `image`: anime clumps swept over the face's head template, one per tip along the views' hair, over a darker cap, with a cel hair material, the hairpin the front view wears, and a spring chain Hair<n>_0 to _2 down each clump with colliders fitted to the head, neck and shoulders, written as the VRMC_springBone setup; needs a rig without hair chains (kiln rig -chains skirt)")
 	fs.StringVar(&hairFrom, "hair-from", "views", "with -hair-parts, what the clumps are built from: `views`, the front and back views' outline, or mesh, the model's own hair, rebuilt as clean clumps that follow its locks")
+	fs.BoolVar(&keepSurface, "parts-keep-surface", false, "with -face-parts, -hair-parts and -hair-from mesh, keep the model's own painted face and textured hair: the head template is only fitted, to place the hair's chains, which are traced along the model's locks as -hair-from mesh traces them, join the rig under the Head joint with their colliders and spring setup, and weight the model's hair to the lock nearest each vertex; the -add-shapes sets move the painted face as without -face-parts")
 	fs.StringVar(&hairKinds, "hair-kinds", "", "with -hair-parts, the clump `kinds` to build, comma-separated, of ahoge, fringe, side and back; all when empty")
 	fs.BoolVar(&toon, "toon", false, "before decimation, split a generated character's one material into face, skin, hair and cloth by its texture colours and the head found at the top of the model, each with a toon look of its own (warm skin shadows, cool hair and cloth shadows, outlines in the part's own hue) in the material's extras and as VRMC_materials_mtoon, which kiln render and import read; the look carries a shade ramp, a rim colour and, on the face and hair, an outline width mask in the vertex colours' alpha, thicker under the chin, thinner at hair tips and none on lashes; the parts draw a delit albedo (-toon-flat) without metal-roughness or normal maps, which the .glb leaves out; hair is opaque; needs a .glb output; the decimation and -lods treat the parts as one surface, so -target-tris counts the whole model and -protect weights it as before")
 	fs.Float64Var(&toonFace, "toon-face", 0.85, "with -toon, the `share` (0-1) by which the face's normals turn toward an ellipsoid around the head, so bands cross the face as they cross a ball, without nose and cheek shadows, and the outline does not trace the nose and lips; the lips' groove, which no longer shades, is inked into the face's base colour by the same share")
@@ -459,6 +461,9 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 				kinds = append(kinds, k)
 			}
 		}
+		if keepSurface && (facePartsPath == "" || hairPartsPath == "" || hairFrom != "mesh" || hairKinds != "") {
+			return usagef("-parts-keep-surface rigs the model's own hair, so it needs -face-parts, -hair-parts and -hair-from mesh, and takes no -hair-kinds")
+		}
 		if facePartsPath != "" {
 			if len(presets) == 0 {
 				return usagef("-face-parts needs -add-shapes, the shapes that move the parts")
@@ -520,7 +525,21 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 			}
 			doc.Shapes = append(doc.Shapes, added)
 		}
-		if concept != nil {
+		if concept != nil && keepSurface {
+			hrep, err := scene.RigHairFromMesh(sc.Built, concept, backView)
+			if err != nil {
+				return usagef("-hair-parts %s: %v", hairPartsPath, err)
+			}
+			doc.HairParts = hrep
+			if len(presets) > 0 {
+				added, face, err := scene.AddFaceShapes(sc.Built, presets)
+				if err != nil {
+					return usagef("-add-shapes %s: %v", strings.Join(presets, ","), err)
+				}
+				doc.Shapes = append(doc.Shapes, added...)
+				doc.Face = face
+			}
+		} else if concept != nil {
 			added, parts, err := scene.AddFaceParts(sc.Built, concept, presets, faceBlush)
 			if err != nil {
 				return usagef("-face-parts %s: %v", facePartsPath, err)

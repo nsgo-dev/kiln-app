@@ -51,6 +51,8 @@ type TemplateBodyOptions struct {
 	CompactSkirt bool
 	// CompactFingers adds only the root of each finger chain.
 	CompactFingers bool
+	// KeepSurface keeps the model's own textured skin and clothing: the fitted body lends them its skeleton and weights and adds no surface of its own. It takes neither Outfit nor ClothFrom.
+	KeepSurface bool
 }
 
 // TemplateBodyReport says what AddTemplateBody built.
@@ -165,6 +167,12 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 			return rep, err
 		}
 	}
+	if o.KeepSurface {
+		if len(o.Outfit) > 0 || o.ClothFrom != "" {
+			return rep, errors.New("template body: keeping the model's surface takes neither an outfit nor rebuilt clothing")
+		}
+		return rigModelSurface(rep, skin, sk, tubes, parts, o.CompactFingers)
+	}
 	if o.ClothFrom == ClothFromMesh {
 		rep.Cloth = rebuildCloth(parts, views, sk.Pos("Neck")[1]+0.02*sk.Height/1.55, sk.Pos("Hips")[1], sk.Pos("LeftLowerLeg")[1])
 	}
@@ -220,27 +228,7 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 		return rep, err
 	}
 	if o.CompactFingers {
-		// Coalesce influences before both the body and its clothing sample the reduced skin.
-		for i, in := range infl {
-			var merged basebody.Influence
-			n := 0
-			for k, w := range in.Weights {
-				if w == 0 {
-					continue
-				}
-				joint := in.Joints[k]
-				at := 0
-				for at < n && jointOf[merged.Joints[at]] != jointOf[joint] {
-					at++
-				}
-				if at == n {
-					merged.Joints[at] = joint
-					n++
-				}
-				merged.Weights[at] += w
-			}
-			infl[i] = merged
-		}
+		mergeCompactInfluences(infl, jointOf)
 	}
 	rep.Added = added
 	rep.Joints = len(skin.Joints)
@@ -248,7 +236,7 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 	hideShodFeet(body, tubes, views, covered)
 	// The body's surface whole, weighted, before the covered faces go: the clothing reads its weights.
 	surf := newBodySurface(body, infl, jointOf, covered)
-	rep.Reweighted = reweighClothing(parts, skin, surf, had)
+	rep.Reweighted = reweighClothing(parts, skin, surf, had, nil)
 	if rep.Cloth != nil {
 		kept = rep.Cloth.paintKept(parts, kept)
 	}
@@ -300,6 +288,103 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 	rep.Quads = len(body.Quads) - rep.Covered
 	rep.QuadRatio = 1
 	return rep, nil
+}
+
+// mergeCompactInfluences coalesces each influence's joints that the compact skin maps to one, before the body and its clothing sample it.
+func mergeCompactInfluences(infl []basebody.Influence, jointOf []uint16) {
+	for i, in := range infl {
+		var merged basebody.Influence
+		n := 0
+		for k, w := range in.Weights {
+			if w == 0 {
+				continue
+			}
+			joint := in.Joints[k]
+			at := 0
+			for at < n && jointOf[merged.Joints[at]] != jointOf[joint] {
+				at++
+			}
+			if at == n {
+				merged.Joints[at] = joint
+				n++
+			}
+			merged.Weights[at] += w
+		}
+		infl[i] = merged
+	}
+}
+
+// rigModelSurface gives the model's own skin and clothing the fitted body's skeleton and weights without building the body's surface: the joints the body adds (UpperChest, fingers, toes) join the skin, the clothing near the body takes its weights as with a built body, and the model's skin takes them outright where it lies on the body, so its painted texture stays while its limbs, hands and feet bend as the template's do.
+func rigModelSurface(rep TemplateBodyReport, skin *scenemodel.Skin, sk *basebody.Skeleton, tubes []basebody.Tube, parts []mvPart, compact bool) (TemplateBodyReport, error) {
+	// Inside the model's skin and clothing, so the weights the surfaces read come from the body just under them.
+	keepInside(tubes, coverSurface(parts, make([][]bool, len(parts)), nil))
+	body, err := basebody.Build(tubes)
+	if err != nil {
+		return rep, err
+	}
+	infl, err := basebody.Weights(body, sk)
+	if err != nil {
+		return rep, err
+	}
+	had := len(skin.Joints)
+	jointOf, added, err := addBodyJoints(skin, sk.Joints, compact)
+	if err != nil {
+		return rep, err
+	}
+	if compact {
+		mergeCompactInfluences(infl, jointOf)
+	}
+	rep.Added, rep.Joints = added, len(skin.Joints)
+	surf := newBodySurface(body, infl, jointOf, nil)
+	// The clothing between the hips and the knees, the skirt's layers over the thighs, keeps the rig's weights: taking the thighs' would swing it with each stride into the skirt chains' swing, and swell the thighs' colliders the chains swing clear of.
+	hips, knee := sk.Pos("Hips")[1], max(sk.Pos("LeftLowerLeg")[1], sk.Pos("RightLowerLeg")[1])
+	rep.Reweighted = reweighClothing(parts, skin, surf, had, func(p [3]float64) bool { return p[1] < hips && p[1] > knee }) + reweighSkin(parts, skin, surf)
+	rep.Skin = hexRGB(skinColour(parts))
+	return rep, nil
+}
+
+// reweighSkin gives the model's skin, the parts kiln mesh -toon calls skin, the body's weights where it lies within reweighNear of the body, blending to its own by reweighFar; unlike clothing it takes every joint of the body there, fingers and toes included. It returns how many vertices it changed.
+func reweighSkin(parts []mvPart, skin *scenemodel.Skin, surf *bodySurface) int {
+	n := 0
+	for _, mp := range parts {
+		if mp.kind != "skin" {
+			continue
+		}
+		ps := mp.d.Parts[mp.pi].Skin
+		if ps == nil {
+			continue
+		}
+		for v, p := range mp.world {
+			if chained(skin, ps.Joints[v], ps.Weights[v]) {
+				continue
+			}
+			d, bw := surf.at(p)
+			if len(bw) == 0 || d >= reweighFar {
+				continue
+			}
+			f := 1 - smoothstep(reweighNear, reweighFar, d)
+			w := map[uint16]float64{}
+			own := [4]float32{ps.Weights[v].X, ps.Weights[v].Y, ps.Weights[v].Z, ps.Weights[v].W}
+			for k := range 4 {
+				if own[k] > 0 {
+					w[ps.Joints[v][k]] += float64(own[k]) * (1 - f)
+				}
+			}
+			sum := 0.0
+			for _, x := range bw {
+				sum += x
+			}
+			if sum < 1e-6 {
+				continue
+			}
+			for j, x := range bw {
+				w[j] += x / sum * f
+			}
+			ps.Joints[v], ps.Weights[v] = top4Joints(w)
+			n++
+		}
+	}
+	return n
 }
 
 // addBodyJoints gives skin the skeleton's joints it lacks, at their rest places with the world rotation of their parents' rest, bound so the body lies at rest where it was built: UpperChest goes between the chest and the neck and shoulders, the fingers under the hands and the toes under the feet. It returns each skeleton joint's index in the skin and how many it added.
@@ -522,8 +607,8 @@ const (
 	reweighFar  = 0.07
 )
 
-// reweighClothing blends the weights of the clothing near the body toward the body's, leaving the hair's and skirt's chains to their springs. Of the body's joints a vertex takes only its own and those the body added, the first of them at index had: a sleeve then moves with the upper chest and a cuff with the fingers, while a skirt's waist the rig gave the hips alone does not start following a thigh. It returns how many vertices it changed.
-func reweighClothing(parts []mvPart, skin *scenemodel.Skin, surf *bodySurface, had int) int {
+// reweighClothing blends the weights of the clothing near the body toward the body's, leaving the hair's and skirt's chains to their springs. Of the body's joints a vertex takes only its own and those the body added, the first of them at index had: a sleeve then moves with the upper chest and a cuff with the fingers, while a skirt's waist the rig gave the hips alone does not start following a thigh. It leaves the vertices skip reports, when given. It returns how many vertices it changed.
+func reweighClothing(parts []mvPart, skin *scenemodel.Skin, surf *bodySurface, had int, skip func([3]float64) bool) int {
 	n := 0
 	for _, mp := range parts {
 		if mp.kind != "cloth" {
@@ -534,7 +619,7 @@ func reweighClothing(parts []mvPart, skin *scenemodel.Skin, surf *bodySurface, h
 			continue
 		}
 		for v, p := range mp.world {
-			if chained(skin, ps.Joints[v], ps.Weights[v]) {
+			if chained(skin, ps.Joints[v], ps.Weights[v]) || skip != nil && skip(p) {
 				continue
 			}
 			d, bw := surf.at(p)
