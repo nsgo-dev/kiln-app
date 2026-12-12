@@ -405,7 +405,16 @@ tracks:
 	}
 	// A diameter of one grid spacing keeps the two sides of this fold apart.
 	protected := strings.Replace(sheet, "disableBending: true", "disableBending: true\n            selfContact: true\n            particleRadius: 0.0625", 1)
-	if got := check(protected, "24"); len(got) != 0 {
-		t.Fatalf("self-contact left crossings: %+v", got)
+	// With only one substep several folds pass through the endpoint test. Particle contact can still leave gaps between triangles.
+	fast := strings.Replace(protected, "particleRadius: 0.0625", "particleRadius: 0.0625\n            rate: 20\n            substeps: 1", 1)
+	discrete := check(fast, "24")
+	swept := check(strings.Replace(fast, "selfContact", "sweptSelfContact", 1), "24")
+	if len(discrete) != 1 || len(swept) > 0 && swept[0].MaxPairs >= discrete[0].MaxPairs {
+		t.Fatalf("fast fold did not improve: discrete %+v swept %+v", discrete, swept)
+	}
+	for _, mode := range []string{"selfContact", "sweptSelfContact"} {
+		if got := check(strings.Replace(protected, "selfContact", mode, 1), "24"); len(got) != 0 {
+			t.Fatalf("%s left crossings: %+v", mode, got)
+		}
 	}
 }
