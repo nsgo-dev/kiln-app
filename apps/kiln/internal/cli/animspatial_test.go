@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,6 +314,27 @@ func TestClothCrossings(t *testing.T) {
 	}
 }
 
+func TestClothCrossingIndices(t *testing.T) {
+	// Face zero is collapsed. Twenty parallel vertical triangles pierce face one in reverse spatial order.
+	sheet := scene.WorldMesh{Verts: [][3]float64{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, Tris: [][3]int32{{0, 0, 1}, {0, 1, 2}}}
+	for i := range 20 {
+		x := float64(20-i) * .03
+		n := int32(len(sheet.Verts))
+		sheet.Verts = append(sheet.Verts, [3]float64{x, .1, -1}, [3]float64{x, .1, 1}, [3]float64{x, .2, 0})
+		sheet.Tris = append(sheet.Tris, [3]int32{n, n + 1, n + 2})
+	}
+	var hit animClothIntersect
+	hit.measure(sheet, 1, 0)
+	if hit.MaxPairs != 20 || len(hit.PeakCrossings) != 16 || hit.Point != hit.PeakCrossings[0].Point {
+		t.Fatalf("bad peak: %+v", hit)
+	}
+	for i, h := range hit.PeakCrossings {
+		if h.Triangles != [2]int{1, 2 + i} || math.Abs(h.Point[0]-float64(20-i)*.03) > 1e-6 || h.Point[2] != 0 {
+			t.Fatalf("sample %d: %+v", i, h)
+		}
+	}
+}
+
 func TestCheckAnimContactsCloth(t *testing.T) {
 	dir := t.TempDir()
 	const sheet = `version: 4
@@ -390,6 +412,9 @@ tracks:
 	hits := check(sheet, "24")
 	if len(hits) != 1 || hits[0].Object != "flag" || hits[0].MaxPairs < 1 || len(hits[0].Frames) == 0 || hits[0].Frames[0][0] <= 1 || hits[0].MaxFrame < hits[0].Frames[0][0] || hits[0].MaxFrame > 24 || hits[0].Point[1] <= 0 {
 		t.Fatalf("folding sheet: %+v", hits)
+	}
+	if len(hits[0].PeakCrossings) != min(16, hits[0].MaxPairs) || !slices.Equal(hits[0].PeakCrossings, slow[0].PeakCrossings) {
+		t.Fatal("missing or unstable cloth witnesses")
 	}
 	if slow[0].MaxTime <= 0 || slow[0].MaxTime >= 1 || slow[0].MaxTime != hits[0].MaxTime || slow[0].MaxPairs != hits[0].MaxPairs {
 		t.Fatalf("peak changed with frame rate: %+v vs %+v", slow, hits)

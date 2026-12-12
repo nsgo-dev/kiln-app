@@ -7,8 +7,27 @@ import (
 
 // SelfIntersections counts the pairs of m's triangles that pass through each other and returns a point on the first such crossing. A closed mesh can be watertight and manifold yet cross itself, as a shell's inner wall does when it is offset past a rounded corner, and then it bounds no solid. Triangles sharing a vertex (welded by position) meet by construction and are never counted, nor are triangles that only touch. It runs at the normalized size of normScale, so its tolerances follow the mesh's size.
 func (m *PolyMesh) SelfIntersections() (int, Vec3) {
-	if len(m.Faces) == 0 {
+	count, hits := m.crossings(true, 1)
+	if count == 0 {
 		return 0, Vec3{}
+	}
+	return count, hits[0].Point
+}
+
+// FaceCrossing identifies two source faces, even when earlier triangles have collapsed.
+type FaceCrossing struct {
+	Faces [2]int
+	Point Vec3
+}
+
+// IndexedCrossings preserves mesh connectivity for deforming grids. Coincident particles on opposite folds need not be neighbors.
+func (m *PolyMesh) IndexedCrossings() (int, []FaceCrossing) {
+	return m.crossings(false, 16)
+}
+
+func (m *PolyMesh) crossings(weld bool, limit int) (int, []FaceCrossing) {
+	if len(m.Faces) == 0 {
+		return 0, nil
 	}
 	s := normScale(m.Bounds())
 	verts := m.Verts
@@ -18,10 +37,13 @@ func (m *PolyMesh) SelfIntersections() (int, Vec3) {
 			verts[i] = p.Scale(s)
 		}
 	}
-	canon := m.weldedVerts()
+	var canon []int
+	if weld {
+		canon = m.weldedVerts()
+	}
 	var tris []BVHTri
 	var ids [][3]int
-	for _, f := range m.Faces {
+	for face, f := range m.Faces {
 		for _, t := range m.triangulateFace(f.Verts) {
 			p0, p1, p2 := verts[t[0]], verts[t[1]], verts[t[2]]
 			n := p1.Sub(p0).Cross(p2.Sub(p0))
@@ -32,13 +54,16 @@ func (m *PolyMesh) SelfIntersections() (int, Vec3) {
 			bb.Expand(p0)
 			bb.Expand(p1)
 			bb.Expand(p2)
-			tris = append(tris, BVHTri{V: [3]Vec3{p0, p1, p2}, Normal: n.Norm(), Bounds: bb, Index: len(tris)})
-			ids = append(ids, [3]int{canon[t[0]], canon[t[1]], canon[t[2]]})
+			tris = append(tris, BVHTri{V: [3]Vec3{p0, p1, p2}, Normal: n.Norm(), Bounds: bb, Index: face})
+			if weld {
+				t = [3]int{canon[t[0]], canon[t[1]], canon[t[2]]}
+			}
+			ids = append(ids, t)
 		}
 	}
 	bvh := NewTriBVH(tris)
 	count := 0
-	first := [2]int{-1, -1}
+	var first [][2]int
 	bvh.selfOverlaps(1e-7, func(i, j int) {
 		if i > j {
 			i, j = j, i
@@ -51,16 +76,26 @@ func (m *PolyMesh) SelfIntersections() (int, Vec3) {
 			return
 		}
 		count++
-		if first[0] < 0 || i < first[0] || i == first[0] && j < first[1] {
-			first = [2]int{i, j}
+		// Keep a bounded, lexicographically ordered sample independent of BVH traversal order.
+		k := len(first)
+		for k > 0 && (i < first[k-1][0] || i == first[k-1][0] && j < first[k-1][1]) {
+			k--
+		}
+		if k < limit {
+			if len(first) < limit {
+				first = append(first, [2]int{})
+			}
+			copy(first[k+1:], first[k:])
+			first[k] = [2]int{i, j}
 		}
 	})
-	if count == 0 {
-		return 0, Vec3{}
+	var hits []FaceCrossing
+	for _, pair := range first {
+		a, b := &tris[pair[0]], &tris[pair[1]]
+		seg, _ := intersectTriangles3D(a.V, a.Normal, b.V, b.Normal)
+		hits = append(hits, FaceCrossing{Faces: [2]int{a.Index, b.Index}, Point: seg[0][0].Add(seg[0][1]).Scale(.5 / s)})
 	}
-	a, b := &tris[first[0]], &tris[first[1]]
-	seg, _ := intersectTriangles3D(a.V, a.Normal, b.V, b.Normal)
-	return count, seg[0][0].Add(seg[0][1]).Scale(0.5 / s)
+	return count, hits
 }
 
 // selfOverlaps calls fn once for every unordered pair of distinct triangles whose bounds overlap within eps, visiting each pair of nodes once rather than in both orders as OverlapPairs(b) would.
