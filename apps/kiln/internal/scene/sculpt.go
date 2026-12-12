@@ -118,7 +118,7 @@ type SculptMaterial struct {
 	Metallic           *float64 `yaml:"metallic"`           // optional 0..1
 	AODarken           *float64 `yaml:"aoDarken"`           // optional 0..1
 	CurvatureRoughness *float64 `yaml:"curvatureRoughness"` // optional -1..1
-	// Alpha is the material's opacity from 0 to 1; below 1 the material blends over what is behind it. DoubleSided draws back faces too, for open-looking thin parts seen from inside such as a skirt's lining. Unlit draws the base colour plus emissive without lighting, for eye highlights and flat anime fills. Emissive is the sRGB colour the surface gives off, times EmissiveStrength (1 when nil). Clearcoat, Sheen and Subsurface are a material file's keys of the same names. The pinned NSGo Game writes each of these to the .glb, except a subsurface with a radius above 0 (SculptMaterialDiagnostics); its toon, outline, rim and anisotropy settings it does not, so the sculpt format leaves them to the scene.
+	// Alpha is the material's opacity from 0 to 1; below 1 the material blends over what is behind it. DoubleSided draws back faces too, for open-looking thin parts seen from inside such as a skirt's lining. Unlit draws the base colour plus emissive without lighting, for eye highlights and flat anime fills. Emissive is the sRGB colour the surface gives off, times EmissiveStrength (1 when nil). Clearcoat, Sheen and Subsurface are a material file's keys of the same names. The pinned NSGo Game writes each of these to the .glb. Toon, outline, rim and anisotropy settings remain on the scene.
 	Alpha              *float64          `yaml:"alpha"`
 	DoubleSided        bool              `yaml:"doubleSided"`
 	Unlit              bool              `yaml:"unlit"`

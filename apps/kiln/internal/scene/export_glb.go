@@ -41,7 +41,7 @@ func NeedsFullGLBExport(b *scenemodel.Built) bool {
 	return false
 }
 
-// EncodeGLBFull serializes b with scenemodel.ExportGLB: rigid and skinned meshes with COLOR_0, glTF skins, PBR maps with their samplers and KHR_texture_transform, unlit, transmissive, clearcoat, sheen and thin subsurface materials, the toon looks its parts draw with (EncodeGLBToon), a standalone roughness map composed into a metallic-roughness map, scene cameras, the cutscene camera node and the TRS animation clips anims. A material map that carries only KTX2 data is an error, since the exporter embeds PNG images only and would drop it.
+// EncodeGLBFull serializes b with scenemodel.ExportGLB: rigid and skinned meshes with COLOR_0, glTF skins, PBR maps with their samplers and KHR_texture_transform, unlit, transmissive, clearcoat, sheen and thin or solid subsurface materials, the toon looks its parts draw with (EncodeGLBToon), a standalone roughness map composed into a metallic-roughness map, scene cameras, the cutscene camera node and the TRS animation clips anims. A material map that carries only KTX2 data is an error, since the exporter embeds PNG images only and would drop it.
 func EncodeGLBFull(b *scenemodel.Built, anims []scenemodel.GLBAnimation) ([]byte, error) {
 	out, _, err := ExportGLB(b, anims)
 	return out, err
