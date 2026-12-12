@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -36,9 +37,11 @@ type RetargetBone struct {
 
 // RetargetClip is one animation Retarget wrote.
 type RetargetClip struct {
-	Name     string  `json:"name"`
-	Duration float64 `json:"duration"`
-	Frames   int     `json:"frames"`
+	Name         string  `json:"name"`
+	Duration     float64 `json:"duration"`
+	Frames       int     `json:"frames"`
+	Events       int     `json:"events,omitempty"`
+	MorphTargets int     `json:"morphTargets,omitempty"`
 }
 
 // RetargetDropped is a source bone whose motion Retarget could not carry over: Role is empty when the bone maps to no humanoid role, and otherwise names a role the target does not map.
@@ -130,11 +133,12 @@ type retargetSource struct {
 
 // retargetSourceClip is one source clip, or err when it cannot be read, which fails only a retarget that wants it; play, when set, makes sampler pose it, and a nil sampler samples the clip's tracks.
 type retargetSourceClip struct {
-	name    string
-	clip    *anim3d.Clip
-	err     error
-	play    func() error
-	sampler anim3d.RetargetSampler
+	name      string
+	clip      *anim3d.Clip
+	animation *gltf.Animation
+	err       error
+	play      func() error
+	sampler   anim3d.RetargetSampler
 }
 
 // Retarget carries the source document's clips onto the target rig, matching bones by humanoid role, with anim3d.Retarget sampling each clip through an anim3d.Player so STEP and CUBICSPLINE keys keep their exact values. Both rigs are built over every skin's joints. A target bone turns as its source bone turns in model space, after a rest correction that points it the way the source bone points at rest, so rigs in different rest poses (a T-pose and an A-pose) still match; when both rigs map Hips, the target's hips also travel as the source's do, scaled by the ratio of their rest hip heights. Bones only one rig maps are left out, and target bones without a role keep their rest pose. Both rigs are taken to stand on Y = 0 facing the same way. The result is one sampled LINEAR animation per clip, its channels naming the target's node indices.
@@ -162,7 +166,7 @@ func Retarget(src, dst *gltf.Document, o RetargetOptions) ([]scene.GLBNodeAnimat
 		}
 		found[a.Name] = true
 		clip, err := anim3d.ClipFromGLTF(src, ai)
-		s.clips = append(s.clips, retargetSourceClip{name: a.Name, clip: clip, err: err, play: func() error { return player.Play(ai) }, sampler: sample})
+		s.clips = append(s.clips, retargetSourceClip{name: a.Name, animation: &src.Animations[ai], clip: clip, err: err, play: func() error { return player.Play(ai) }, sampler: sample})
 	}
 	return retarget(s, dst, o)
 }
@@ -254,8 +258,15 @@ func retarget(src retargetSource, dst *gltf.Document, o RetargetOptions) ([]scen
 		}
 		an := glbAnimation(out, root)
 		an.Name = sc.name
+		var morphs int
+		if sc.animation != nil {
+			morphs, err = retargetMorphs(&an, src.doc, dst, sc.animation)
+			if err != nil {
+				return nil, rep, fmt.Errorf("retarget: clip %q: %w", sc.name, err)
+			}
+		}
 		anims = append(anims, an)
-		rep.Clips = append(rep.Clips, RetargetClip{Name: sc.name, Duration: sc.clip.Duration.Seconds(), Frames: len(an.Times)})
+		rep.Clips = append(rep.Clips, RetargetClip{Name: sc.name, Duration: sc.clip.Duration.Seconds(), Frames: len(an.Times), Events: len(an.Events), MorphTargets: morphs})
 	}
 	var missing []string
 	for c := range wantClip {
@@ -323,6 +334,9 @@ func droppedBones(rig *anim3d.Rig, m *anim3d.BoneMap, carried []RetargetBone, mo
 // glbAnimation writes a clip anim3d.Retarget returned as a LINEAR glTF animation: a rotation channel per track, and a translation channel for joint hips, the only one whose translation moves (the others hold the single rest key anim3d.Retarget gives every track, as do all scales). Every rotation track is keyed at the same times; a key within float32 rounding of the one before is dropped, since glTF needs strictly increasing times.
 func glbAnimation(clip *anim3d.Clip, hips int) scene.GLBNodeAnimation {
 	var an scene.GLBNodeAnimation
+	for _, event := range clip.Events {
+		an.Events = append(an.Events, scene.GLBClipEvent{Time: event.Time, Name: event.Name, Payload: event.Payload, Data: event.Data})
+	}
 	if len(clip.Tracks) == 0 {
 		return an
 	}
@@ -355,4 +369,93 @@ func glbAnimation(clip *anim3d.Clip, hips int) scene.GLBNodeAnimation {
 		an.Channels = append(an.Channels, *pos)
 	}
 	return an
+}
+
+// retargetMorphs pairs shapes by exact name. A matching node name can resolve a shape animated on several source meshes.
+func retargetMorphs(out *scene.GLBNodeAnimation, src, dst *gltf.Document, clip *gltf.Animation) (int, error) {
+	type column struct{ node, index int }
+	sources := map[string][]column{}
+	for _, ch := range clip.Channels {
+		if ch.Path != gltf.PathWeights {
+			continue
+		}
+		if ch.TargetNode < 0 || ch.TargetNode >= len(src.Nodes) {
+			return 0, errors.New("invalid morph node")
+		}
+		mesh := src.Nodes[ch.TargetNode].Mesh
+		if mesh < 0 || mesh >= len(src.Meshes) {
+			continue
+		}
+		for i, name := range src.Meshes[mesh].MorphTargetNames() {
+			if name != "" {
+				sources[name] = append(sources[name], column{ch.TargetNode, i})
+			}
+		}
+	}
+	if len(sources) == 0 || len(out.Times) == 0 {
+		return 0, nil
+	}
+	type binding struct {
+		from column
+		to   int
+	}
+	count := 0
+	for node, n := range dst.Nodes {
+		if n.Mesh < 0 || n.Mesh >= len(dst.Meshes) {
+			continue
+		}
+		names := dst.Meshes[n.Mesh].MorphTargetNames()
+		occurrences := map[string]int{}
+		for _, name := range names {
+			occurrences[name]++
+		}
+		var bindings []binding
+		for i, name := range names {
+			if occurrences[name] != 1 {
+				continue
+			}
+			candidates := sources[name]
+			var from column
+			matches := 0
+			for _, candidate := range candidates {
+				if len(candidates) == 1 || n.Name != "" && src.Nodes[candidate.node].Name == n.Name {
+					from = candidate
+					matches++
+				}
+			}
+			if matches == 1 {
+				bindings = append(bindings, binding{from, i})
+			}
+		}
+		if len(bindings) == 0 {
+			continue
+		}
+		rest := gltf.ResolveWeights(dst, node)
+		if len(rest) > math.MaxUint32/4/len(out.Times) {
+			return 0, errors.New("morph track exceeds the GLB buffer limit")
+		}
+		ch := scene.GLBNodeChannel{Node: node, Path: "weights", Values: make([]float32, 0, len(rest)*len(out.Times))}
+		samples := map[int][]float32{}
+		for _, b := range bindings {
+			samples[b.from.node] = nil
+		}
+		nodes := slices.Sorted(maps.Keys(samples))
+		for _, t := range out.Times {
+			for _, j := range nodes {
+				weights, ok := gltf.SampleMorphWeights(*clip, j, t, samples[j])
+				if !ok || len(weights) != len(src.Meshes[src.Nodes[j].Mesh].Primitives[0].Targets) {
+					return 0, fmt.Errorf("invalid morph weights on node %d", j)
+				}
+				samples[j] = weights
+			}
+			start := len(ch.Values)
+			ch.Values = append(ch.Values, rest...)
+			for _, b := range bindings {
+				ch.Values[start+b.to] = samples[b.from.node][b.from.index]
+			}
+		}
+		out.Channels = append(out.Channels, ch)
+		count += len(bindings)
+	}
+	return count, nil
 }

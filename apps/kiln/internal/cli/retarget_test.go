@@ -493,3 +493,62 @@ func TestRetargetMixamoOntoSkinnedTemplate(t *testing.T) {
 		t.Errorf("diagnostic = %+v, want the no-role bones listed and a -from-map fix", d)
 	}
 }
+
+func TestRetargetChannels(t *testing.T) {
+	dir, _ := faceClipRig(t)
+	src := filepath.Join(dir, "rig.glb")
+	clipRun(t, dir, "walk", "-cycles", "2", "-cadence", "120")
+	target := clipRig(t)
+	file := filepath.Join(target, "rig.sculpt.yaml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, file, strings.Replace(string(data), "shape: sphere, pos: [0, 1.6", "name: face, shape: sphere, pos: [0, 1.6", 1)+`
+shapes:
+  - name: jawOpen
+    primitives:
+      face: {move: [0, -0.02, 0]}
+  - name: smile
+    primitives:
+      face: {move: [0, 0.01, 0]}
+  - name: blinkLeft
+    primitives:
+      face: {move: [0.02, 0, 0]}
+`)
+	dst := filepath.Join(target, "rig.glb")
+	if code, _, msg := runCapture(t, "sculpt", file, "-o", dst); code != ExitOK {
+		t.Fatal(msg)
+	}
+	code, st, msg := runCapture(t, "retarget", "-from", src, "-to", dst, "-o", dst, "-fps", "12", "-json")
+	if code != ExitOK {
+		t.Fatalf("%s %s", st, msg)
+	}
+	var report retargetResult
+	decodeOne(t, st, &report)
+	if len(report.Clips) != 2 || report.Clips[0].MorphTargets != 2 || report.Clips[1].Events != 4 {
+		t.Errorf("channel counts: %+v", report.Clips)
+	}
+	got := clipEvents(t, target, "walk")
+	if len(got) != 4 {
+		t.Errorf("lost foot strikes: %+v", got)
+	}
+	for i, e := range got {
+		if e.Name != "footstep" || e.Time != float32(i)*.5 || e.Payload != []string{"left", "right"}[i%2] {
+			t.Fatalf("step %d: %+v", i, e)
+		}
+	}
+	doc := loadGLBDoc(t, dst)
+	node := slices.IndexFunc(doc.Nodes, func(n gltf.Node) bool { return n.Mesh >= 0 })
+	ai := slices.IndexFunc(doc.Animations, func(a gltf.Animation) bool { return a.Name == "face" })
+	if ai < 0 {
+		t.Fatal("lost facial clip")
+	}
+	for i, want := range [][]float32{{.1, 0, .5}, {.2, 0, 1}, {.6, 0, .5}, {1, 0, 0}} {
+		at := float32(i+1) / 4
+		values, ok := gltf.SampleMorphWeights(doc.Animations[ai], node, at, nil)
+		if !ok || !slices.EqualFunc(values, want, func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-5 }) {
+			t.Fatalf("at %g got %v, want %v", at, values, want)
+		}
+	}
+}

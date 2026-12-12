@@ -899,7 +899,8 @@ tracks:
 	}
 }
 
-func TestClipMorphEdits(t *testing.T) {
+func faceClipRig(t *testing.T) (string, int) {
+	t.Helper()
 	dir := clipRig(t)
 	path := filepath.Join(dir, "rig.glb")
 	sculpt := filepath.Join(dir, "rig.sculpt.yaml")
@@ -939,6 +940,12 @@ shapes:
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Fatal(err)
 	}
+	return dir, node
+}
+
+func TestClipMorphEdits(t *testing.T) {
+	dir, node := faceClipRig(t)
+	path := filepath.Join(dir, "rig.glb")
 	cutPath, sc, _ := playClip(t, dir, "face", 2*time.Second)
 	writeTestFile(t, cutPath, `version: 2
 kind: timeline
