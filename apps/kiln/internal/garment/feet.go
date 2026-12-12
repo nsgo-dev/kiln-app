@@ -81,29 +81,38 @@ func (f *fitter) boots() []Part {
 		for r := 0; r <= rows; r++ {
 			t := float64(r) / rows
 			y := lerp(top-0.008, lo, t)
-			g.rows = append(g.rows, f.bootRing(k, y, 0))
+			ring := f.bootRing(k, y, 0)
+			g.rows = append(g.rows, ring)
 			g.uv = append(g.uv, ringUV(bootSegs, t))
+			// The shaft's last few centimetres above the ankle turn with the foot, the one ring that bends, so the foot does not cut through it as the ankle flexes.
+			hang := make([]float64, len(ring))
+			for i := range hang {
+				hang[i] = smoothstep(ankle[1]+0.005, ankle[1]+0.05, y)
+			}
+			g.hang = append(g.hang, hang)
 		}
 		shaft := g.mesh(outward)
-		// The cuff: a band flaring a little toward its top, with a lip turning in at the top.
+		// The cuff: a band standing off the shaft, with a lip turning in at the top; the trim along its lower edge and a rolled white piping round its top.
+		lowE, topE := 0.008, 0.014
+		if fl := f.m.BootFlare; fl != ([2]float64{}) {
+			lowE, topE = fl[0], fl[1]
+		}
 		cg := grid{closed: true}
 		for _, pr := range []struct{ y, e, v float64 }{
-			{cuffLo + 0.004, 0.003, 0}, {cuffLo, 0.008, 0.05}, {lerp(cuffLo, top, 0.5), 0.011, 0.5}, {top, 0.014, 0.95}, {top - 0.006, 0.004, 1},
+			{cuffLo + 0.004, lowE - 0.005, 0}, {cuffLo, lowE, 0.05}, {lerp(cuffLo, top, 0.5), (lowE + topE) / 2, 0.5}, {top, topE, 0.95}, {top - 0.006, math.Min(topE, lowE) - 0.004, 1},
 		} {
 			cg.rows = append(cg.rows, f.bootRing(k, pr.y, pr.e))
 			cg.uv = append(cg.uv, ringUV(bootSegs, pr.v))
 		}
 		cuff := cg.mesh(outward)
-		// The trim along the cuff's lower edge.
 		tg := grid{closed: true}
-		for _, pr := range []struct{ y, e, v float64 }{{cuffLo + 0.008, 0.012, 0}, {cuffLo + 0.004, 0.0135, 0.5}, {cuffLo - 0.001, 0.0115, 1}} {
+		for _, pr := range []struct{ y, e, v float64 }{{cuffLo + 0.008, lerp(lowE, topE, 0.1) + 0.0035, 0}, {cuffLo + 0.004, lowE + 0.0055, 0.5}, {cuffLo - 0.001, lowE + 0.0035, 1}} {
 			tg.rows = append(tg.rows, f.bootRing(k, pr.y, pr.e))
 			tg.uv = append(tg.uv, ringUV(bootSegs, pr.v))
 		}
 		trim := tg.mesh(outward)
-		// The piping round the cuff's top: a rolled white rim over its lip.
 		pg := grid{closed: true}
-		for _, pr := range []struct{ y, e, v float64 }{{top - 0.007, 0.0155, 0}, {top - 0.002, 0.0175, 0.5}, {top + 0.002, 0.014, 0.8}, {top - 0.003, 0.006, 1}} {
+		for _, pr := range []struct{ y, e, v float64 }{{top - 0.007, topE + 0.0015, 0}, {top - 0.002, topE + 0.0035, 0.5}, {top + 0.002, topE, 0.8}, {top - 0.003, math.Min(topE, lowE) - 0.002, 1}} {
 			pg.rows = append(pg.rows, f.bootRing(k, pr.y, pr.e))
 			pg.uv = append(pg.uv, ringUV(bootSegs, pr.v))
 		}
@@ -112,7 +121,7 @@ func (f *fitter) boots() []Part {
 		var pearls Mesh
 		d := norm(V3{0.75 * [2]float64{1, -1}[k], 0, 0.66})
 		for _, y := range []float64{lerp(cuffLo, top, 0.32), lerp(cuffLo, top, 0.68)} {
-			ring := f.bootRing(k, y, 0.012)
+			ring := f.bootRing(k, y, lerp(lowE, topE, (y-cuffLo)/math.Max(top-cuffLo, 1e-3))-0.002)
 			c := axis(V3{0, y, 0})
 			best := ring[0]
 			for _, p := range ring {
@@ -122,9 +131,10 @@ func (f *fitter) boots() []Part {
 			}
 			pearls.appendMesh(sphere(add(best, scale(d, 0.003)), 0.0065, 6, 12))
 		}
-		for _, m := range []*Mesh{&shaft, &cuff, &trim, &pearls} {
+		for _, m := range []*Mesh{&cuff, &trim, &pearls} {
 			m.Bind, m.Bone = BindBone, side+"LowerLeg"
 		}
+		shaft.Bind, shaft.Bone, shaft.Parent = BindBlend, side+"LowerLeg", side+"Foot"
 		foot := f.bootFoot(k)
 		foot.Bind, foot.Bone = BindBone, side+"Foot"
 		footMat := f.mat("BootFoot", [3]float64{1, 1, 1})

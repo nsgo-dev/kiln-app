@@ -41,6 +41,8 @@ type TemplateBodyOptions struct {
 	Fit func(cost func([]float64) float64, start, lo, hi, step []float64) []float64
 	// Outfit names the garment library's pieces (package garment) to build over the body in place of the model's clothing; PieceGenerated among them keeps the model's clothing no piece stands in for. Empty keeps the model's clothing as shells, as before.
 	Outfit []string
+	// OutfitFit, when OutfitFitMesh, fits the outfit's pieces to the generated model's clothing: they take its volume, hems, folds and sizes, while keeping their own clean meshes and colours. Empty fits them to the body and the concept alone.
+	OutfitFit string
 	// SkirtChains fills missing secondary chains from the fitted skirt when requested by the rig command.
 	SkirtChains bool
 	// CompactSkirt uses the four diagonal sectors for fitted garments.
@@ -171,7 +173,13 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 	var outfitTop [][3][3]float64
 	if len(o.Outfit) > 0 {
 		var meas OutfitMeasures
-		if pieces, outfitM, meas, err = buildOutfit(o.Outfit, sk, tubes, views); err != nil {
+		var ref garment.Reference
+		if o.OutfitFit == OutfitFitMesh {
+			if r := newClothReference(parts); r != nil {
+				ref = r
+			}
+		}
+		if pieces, outfitM, meas, err = buildOutfit(o.Outfit, sk, tubes, views, ref); err != nil {
 			return rep, err
 		}
 		rep.Outfit = &OutfitReport{Measures: meas}

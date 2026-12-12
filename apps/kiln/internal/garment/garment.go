@@ -96,6 +96,8 @@ type Spec struct {
 	Pieces []string
 	// Measures are the outfit's sizes and colours, read off the concept; Defaults gives the template's.
 	Measures Measures
+	// Ref, when set, is the generated model's clothing: the pieces take their volume, hems, folds and sizes from it, over Measures.
+	Ref Reference
 }
 
 // Build fits the pieces spec names to its body.

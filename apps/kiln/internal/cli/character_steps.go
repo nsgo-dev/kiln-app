@@ -103,6 +103,9 @@ func (p *characterRun) rigStep() (characterStep, error) {
 		args = append(args, "-body", "-body-front", front, "-body-back", back)
 		if len(p.c.Parts.Outfit) > 0 {
 			args = append(args, "-outfit", strings.Join(p.c.Parts.Outfit, ","))
+			if p.c.Parts.OutfitFit != "" {
+				args = append(args, "-outfit-fit", p.c.Parts.OutfitFit)
+			}
 		}
 		inputs = append(inputs, front, back)
 	}
