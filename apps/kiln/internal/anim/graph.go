@@ -134,6 +134,8 @@ type GraphOptions struct {
 
 // GraphReport is what kiln clip graph reports of the clip it sampled.
 type GraphReport struct {
+	source   string
+	loop     bool
 	Graph    string  `json:"graph"`
 	Duration float64 `json:"duration"`
 	Frames   int     `json:"frames"`
@@ -279,5 +281,116 @@ func GraphClip(doc *gltf.Document, g *anim3d.Graph, o GraphOptions) (scene.GLBNo
 		an.Channels = append(an.Channels, scene.GLBNodeChannel{Node: node, Path: "weights", Values: morphs[node]})
 	}
 	an.Events = rep.Events
+	rep.source, rep.loop = directGraphClip(g)
 	return an, rep, nil
+}
+
+// Only an unmodified clip has a one-to-one mapping from graph time to authored keys.
+func directGraphClip(g *anim3d.Graph) (string, bool) {
+	layers := g.Resource().Root.Layers
+	if len(layers) != 1 {
+		return "", false
+	}
+	l := layers[0]
+	if l.Mode == "additive" || l.WeightParam != "" || l.Weight != nil && *l.Weight != 1 || l.Mask != nil || l.TimeScale != nil || l.TimeSeek != nil {
+		return "", false
+	}
+	if l.Machine == nil {
+		return l.Clip, l.Loop == nil || *l.Loop
+	}
+	if len(l.Machine.Transitions) == 0 {
+		for _, s := range l.Machine.States {
+			if s.Name == g.LayerState(l.Name) && s.TimeScale == nil && s.TimeSeek == nil && (s.Speed == 0 || s.Speed == 1) {
+				return s.Clip, s.Loop == nil || *s.Loop
+			}
+		}
+	}
+	return "", false
+}
+
+// RestoreCurves runs after spring and expression baking, which both require the regular sample grid. Keep their computed channels authoritative.
+func (r GraphReport) RestoreCurves(out *scene.GLBNodeAnimation, doc *gltf.Document, springs, expressions bool) {
+	if r.source == "" || len(out.Times) == 0 {
+		return
+	}
+	end := out.Times[len(out.Times)-1]
+	for _, a := range doc.Animations {
+		if a.Name != r.source {
+			continue
+		}
+		for _, ch := range a.Channels {
+			if len(ch.Times) == 0 || ch.Stride <= 0 || (ch.Path == gltf.PathWeights && expressions) || (ch.Path != gltf.PathWeights && springs) {
+				continue
+			}
+			c := scene.GLBNodeChannel{Node: ch.TargetNode, Path: string(ch.Path), Interpolation: string(ch.Interpolation)}
+			switch ch.Interpolation {
+			case gltf.InterpolationStep:
+				if !copyGraphSteps(&c, ch, end, a.Duration, r.loop) {
+					continue
+				}
+			case gltf.InterpolationCubicSpline:
+				if len(ch.Times) < 2 || ch.Times[len(ch.Times)-1] != end || len(ch.Values) != 3*ch.Stride*len(ch.Times) {
+					continue
+				}
+				// A looping endpoint samples the first value. Preserve the cubic only if that leaves the terminal value unchanged.
+				if r.loop && end >= a.Duration {
+					w, n := ch.Stride, len(ch.Values)
+					if !slices.Equal(ch.Values[w:2*w], ch.Values[n-2*w:n-w]) {
+						continue
+					}
+				}
+				c.Times, c.Values = ch.Times, ch.Values
+			default:
+				continue
+			}
+			idx := slices.IndexFunc(out.Channels, func(x scene.GLBNodeChannel) bool { return x.Node == c.Node && x.Path == c.Path })
+			if idx < 0 {
+				out.Channels = append(out.Channels, c)
+			} else {
+				out.Channels[idx] = c
+			}
+		}
+		return
+	}
+}
+
+// Include a final key even for a trimmed hold so the animation retains its requested duration. At a loop boundary the first key wins.
+func copyGraphSteps(dst *scene.GLBNodeChannel, ch gltf.AnimationChannel, end, duration float32, loop bool) bool {
+	if len(ch.Values) != len(ch.Times)*ch.Stride {
+		return false
+	}
+	periods := 1
+	if loop && duration > 0 {
+		// Very short cycles can expand into millions of keys. Fall back to the sampled channel when the expanded data would exceed the bake budget.
+		n := math.Floor(float64(end)/float64(duration)) + 1
+		if n*float64(len(ch.Values)) > 1<<24 {
+			return false
+		}
+		periods = int(n)
+		if float32(periods)*duration <= end {
+			periods++
+		}
+	}
+	for cycle := range periods {
+		base := float32(cycle) * duration
+		for i, t := range ch.Times {
+			at := base + t
+			if i == 0 {
+				at = base
+			}
+			if at > end || cycle+1 < periods && at >= float32(cycle+1)*duration {
+				break
+			}
+			if n := len(dst.Times); n > 0 && at <= dst.Times[n-1] {
+				return false
+			}
+			dst.Times = append(dst.Times, at)
+			dst.Values = append(dst.Values, ch.Values[i*ch.Stride:(i+1)*ch.Stride]...)
+		}
+	}
+	if dst.Times[len(dst.Times)-1] < end {
+		dst.Times = append(dst.Times, end)
+		dst.Values = append(dst.Values, dst.Values[len(dst.Values)-ch.Stride:]...)
+	}
+	return true
 }

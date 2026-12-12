@@ -42,3 +42,19 @@ func TestSetGLBExtension(t *testing.T) {
 		glb = out
 	}
 }
+
+func TestGLBAnimationCurveValidation(t *testing.T) {
+	glb := packGLB([]byte(`{"asset":{"version":"2.0"},"nodes":[{}]}`), nil)
+	for _, c := range []GLBNodeChannel{
+		{Interpolation: "STEP", Times: []float32{0, 0}},
+		{Interpolation: "STEP", Times: []float32{0, -1}},
+		{Interpolation: "STEP", Times: []float32{}},
+		{Interpolation: "CUBICSPLINE", Times: []float32{0, 1}},
+		{Interpolation: "BEZIER"},
+	} {
+		c.Path, c.Values = "translation", make([]float32, 6)
+		if _, _, err := AppendGLBAnimations(glb, []GLBNodeAnimation{{Name: "invalid", Times: []float32{0, 1}, Channels: []GLBNodeChannel{c}}}); err == nil {
+			t.Errorf("accepted invalid curve %+v", c)
+		}
+	}
+}

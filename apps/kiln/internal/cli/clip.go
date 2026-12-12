@@ -464,6 +464,9 @@ func defineClip(a *app, fs *flag.FlagSet) func(args []string) error {
 			summary += fmt.Sprintf(", %d expression tracks", count)
 			doc.Expressions = count
 		}
+		if doc.Graph != nil {
+			doc.Graph.RestoreCurves(&an, model, doc.Springs != nil, expressions != "")
+		}
 		outBytes, replaced, err := scene.AppendGLBAnimations(glb, []scene.GLBNodeAnimation{an})
 		if err != nil {
 			return fail(err)

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"math"
 	"os"
 	"path/filepath"
@@ -268,13 +267,14 @@ func TestClipGraphStepHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hold := scene.GLBNodeAnimation{Name: "hold", Times: []float32{0, .5, 1}, Channels: []scene.GLBNodeChannel{{Node: pelvis, Path: "translation", Values: []float32{0, .92, 0, .3, .92, 0, 0, .92, 0}}}}
+	hold := scene.GLBNodeAnimation{Name: "hold", Times: []float32{0, .5, 1}, Channels: []scene.GLBNodeChannel{
+		{Node: pelvis, Path: "translation", Interpolation: "STEP", Values: []float32{0, .92, 0, .3, .92, 0, 0, .92, 0}},
+		{Node: pelvis, Path: "scale", Interpolation: "CUBICSPLINE", Times: []float32{0, 1}, Values: []float32{0, 0, 0, 1, 1, 1, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0}},
+	}}
 	data, _, err = scene.AppendGLBAnimations(data, []scene.GLBNodeAnimation{hold})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Keep the JSON chunk length unchanged when converting the fixture's only sampler to STEP.
-	data = bytes.Replace(data, []byte(`"LINEAR"`), []byte(`"STEP"  `), 1)
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -292,12 +292,62 @@ root:
 `)
 	clipRun(t, dir, "graph", "-graph", graph, "-duration", "1", "-fps", "24", "-name", "baked")
 	p := newGLBPoser(t, path)
-	for frame := range 25 {
-		at := float64(frame) / 24
+	animation := func(doc *gltf.Document, name string) gltf.Animation {
+		t.Helper()
+		for _, a := range doc.Animations {
+			if a.Name == name {
+				return a
+			}
+		}
+		t.Fatalf("missing clip %s", name)
+		return gltf.Animation{}
+	}
+	baked := animation(p.doc, "baked")
+	for _, source := range hold.Channels {
+		i := slices.IndexFunc(baked.Channels, func(c gltf.AnimationChannel) bool { return string(c.Path) == source.Path && c.TargetNode == pelvis })
+		if i < 0 || string(baked.Channels[i].Interpolation) != source.Interpolation || !slices.Equal(baked.Channels[i].Values, source.Values) {
+			t.Fatalf("lost original keys for %s", source.Path)
+		}
+	}
+	for frame := range 97 {
+		at := float64(frame) / 96
 		want := p.pose(t, "hold", at)["pelvis"]
 		got := p.pose(t, "baked", at)["pelvis"]
-		if !got.ApproxEqual(want, 1e-5) || (frame == 6 && want.X != 0) {
+		if !got.ApproxEqual(want, 1e-5) || (frame == 24 && want.X != 0) {
 			t.Fatalf("frame %d pelvis %v, want held source %v", frame, got, want)
 		}
+	}
+
+	// Both half-second switches fall between samples on the 3 fps grid.
+	writeTestFile(t, graph, `type: animgraph
+version: 1
+model: rig.glb
+root:
+  layers:
+    - {name: body, clip: hold, loop: true}
+`)
+	clipRun(t, dir, "graph", "-graph", graph, "-duration", "1.75", "-fps", "3", "-name", "repeat")
+	p = newGLBPoser(t, path)
+	for _, at := range []float64{.49, .5, .99, 1, 1.49, 1.5, 1.75} {
+		want := p.pose(t, "hold", math.Mod(at, 1))["pelvis"]
+		if got := p.pose(t, "repeat", at)["pelvis"]; !got.ApproxEqual(want, 1e-5) {
+			t.Fatalf("loop at %g got %v, want %v", at, got, want)
+		}
+	}
+	writeTestFile(t, graph, `type: animgraph
+version: 1
+model: rig.glb
+root:
+  layers:
+    - name: body
+      machine:
+        entry: fast
+        states:
+          - {name: fast, clip: hold, speed: 2, loop: false}
+`)
+	clipRun(t, dir, "graph", "-graph", graph, "-duration", "1", "-fps", "24", "-name", "fast")
+	p = newGLBPoser(t, path)
+	if got := p.pose(t, "fast", .25)["pelvis"]; !got.ApproxEqual(p.pose(t, "hold", .5)["pelvis"], 1e-5) {
+		t.Fatalf("retimed graph overwritten by source: %v", got)
 	}
 }

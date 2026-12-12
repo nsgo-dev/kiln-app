@@ -14,9 +14,12 @@ type GLBNodeChannel struct {
 	Node   int
 	Path   string
 	Values []float32
+	// Times overrides the shared sample grid for an authored curve. Cubic keys store an incoming tangent, value and outgoing tangent.
+	Times         []float32
+	Interpolation string
 }
 
-// GLBNodeAnimation is a LINEAR glTF animation whose channels target node indices of an existing document.
+// GLBNodeAnimation is a glTF animation whose channels target node indices of an existing document.
 type GLBNodeAnimation struct {
 	Name     string
 	Times    []float32
@@ -124,7 +127,7 @@ func AppendGLBAnimations(glb []byte, anims []GLBNodeAnimation) ([]byte, []string
 		if len(a.Times) == 0 {
 			return nil, nil, fmt.Errorf("append glb animations: %q has no keyframes", a.Name)
 		}
-		input := addAccessor(a.Times, "SCALAR", 1, true)
+		sharedInput := -1
 		type sampler struct {
 			Input         int    `json:"input"`
 			Output        int    `json:"output"`
@@ -167,13 +170,42 @@ func AppendGLBAnimations(glb []byte, anims []GLBNodeAnimation) ([]byte, []string
 			default:
 				return nil, nil, fmt.Errorf("append glb animations: %q: unsupported path %q", a.Name, ch.Path)
 			}
-			if len(ch.Values) != comps*len(a.Times) {
-				return nil, nil, fmt.Errorf("append glb animations: %q: node %d %s has %d values for %d times", a.Name, ch.Node, ch.Path, len(ch.Values), len(a.Times))
+			times, input := a.Times, sharedInput
+			if ch.Times != nil {
+				times = ch.Times
+				if len(times) == 0 {
+					return nil, nil, fmt.Errorf("append glb animations: %q: empty channel times", a.Name)
+				}
+				for i, t := range times {
+					if t < 0 || math.IsNaN(float64(t)) || math.IsInf(float64(t), 0) || i > 0 && t <= times[i-1] {
+						return nil, nil, fmt.Errorf("append glb animations: %q: invalid channel time at key %d", a.Name, i)
+					}
+				}
+				input = addAccessor(times, "SCALAR", 1, true)
+			} else if sharedInput < 0 {
+				sharedInput = addAccessor(times, "SCALAR", 1, true)
+				input = sharedInput
+			}
+			mode, width := ch.Interpolation, comps
+			switch mode {
+			case "":
+				mode = "LINEAR"
+			case "LINEAR", "STEP":
+			case "CUBICSPLINE":
+				if len(times) < 2 {
+					return nil, nil, fmt.Errorf("append glb animations: %q: cubic channel needs two keys", a.Name)
+				}
+				width *= 3
+			default:
+				return nil, nil, fmt.Errorf("append glb animations: %q: unknown interpolation %q", a.Name, mode)
+			}
+			if len(ch.Values) != width*len(times) {
+				return nil, nil, fmt.Errorf("append glb animations: %q: node %d %s has %d values for %d times", a.Name, ch.Node, ch.Path, len(ch.Values), len(times))
 			}
 			if typ == "SCALAR" {
 				comps = 1
 			}
-			samplers = append(samplers, sampler{Input: input, Output: addAccessor(ch.Values, typ, comps, false), Interpolation: "LINEAR"})
+			samplers = append(samplers, sampler{Input: input, Output: addAccessor(ch.Values, typ, comps, false), Interpolation: mode})
 			channels = append(channels, channel{Sampler: len(samplers) - 1, Target: target{Node: ch.Node, Path: ch.Path}})
 		}
 		type extras struct {
