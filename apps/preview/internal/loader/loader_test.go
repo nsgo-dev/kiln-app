@@ -312,6 +312,11 @@ func TestLoadEmbeddedGLTFAnimation(t *testing.T) {
 }
 
 func TestSweptClothPlayback(t *testing.T) {
+	for _, mode := range []string{"sweptSelfContact", "meshSelfContact"} {
+		t.Run(mode, func(t *testing.T) { testClothPlayback(t, mode) })
+	}
+}
+func testClothPlayback(t *testing.T, mode string) {
 	dir := t.TempDir()
 	write := func(name, source string) string {
 		t.Helper()
@@ -331,7 +336,7 @@ layers:
       - id: flag
         rotX: -1.56
         components:
-          cloth3d: {width: 1, height: 1.5, cols: 8, rows: 12, pins: [topLeft, topRight], disableBending: true, sweptSelfContact: true, particleRadius: 0.0625}
+          cloth3d: {width: 1, height: 1.5, cols: 8, rows: 12, pins: [topLeft, topRight], disableBending: true, `+mode+`: true, particleRadius: 0.0625}
 `)
 	write("pan.animation.yaml", `type: animation
 version: 1
@@ -358,6 +363,13 @@ tracks:
 	flag := asset.Scene.Built().Cloths["flag"]
 	if flag == nil || !flag.SoftWorld.SweptSelfContact || asset.Animation == nil {
 		t.Fatal("missing swept cloth playback")
+	}
+	want := 0
+	if mode == "meshSelfContact" {
+		want = 192
+	}
+	if got := len(flag.SoftWorld.ContactTriangles); got != want {
+		t.Fatalf("contact triangles = %d, want %d", got, want)
 	}
 	tip := &flag.SoftWorld.Particles[flag.Grid.Index(8, 12)]
 	rest := tip.Pos
