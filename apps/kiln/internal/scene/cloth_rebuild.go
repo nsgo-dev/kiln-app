@@ -246,11 +246,13 @@ func clothViewColours(parts []mvPart, ci int, tris [][3]int, views []*conceptVie
 
 // Wave motif, in metres along the band and up from its lower edge: a line along the edge, a running wave above it and a curl at each crest, all one stroke wide.
 const (
-	waveLength = 0.05
+	waveLength = 0.065
 	waveBase   = 0.008
-	waveMid    = 0.028
-	waveAmp    = 0.009
+	waveMid    = 0.03
+	waveAmp    = 0.011
 	waveStroke = 0.002
+	waveSkew   = 0.75
+	waveCurl   = 0.008
 	waveBand   = 0.05
 )
 
@@ -263,31 +265,63 @@ const (
 	bandTop   = 0.1
 )
 
-// onWave reports whether band point (s, d), its arc length along the band and its height above the band's lower edge, lies on the wave motif.
-func onWave(s, d, length float64) bool {
-	if d < 0 || d > waveBand {
-		return false
+// chartStretch is how many times the clothing's median a chart's median texel span is when the chart is stretched too far to hold more than one colour or the wave.
+const chartStretch = 2.5
+
+// waveDist is how far band point (s, d), its arc length along the band and its height above the band's lower edge, lies from the wave motif's strokes, in metres: a line along the edge, and above it a breaking wave whose crests lean forward, each curling over into a spiral. It is +Inf outside the band.
+func waveDist(s, d, length float64) float64 {
+	if d < -waveBand/4 || d > waveBand {
+		return math.Inf(1)
 	}
-	if math.Abs(d-waveBase) < waveStroke {
-		return true
-	}
+	best := math.Abs(d - waveBase)
+	// The crest line, skewed so each wave rises slowly and falls steeply: phase x + skew·sin x.
 	k := 2 * math.Pi / length
-	f := waveMid + waveAmp*math.Sin(k*s)
-	fp := waveAmp * k * math.Cos(k*s)
-	if math.Abs(d-f)/math.Sqrt(1+fp*fp) < waveStroke {
-		return true
+	x := k * s
+	ph := x + waveSkew*math.Sin(x)
+	f := waveMid + waveAmp*math.Sin(ph)
+	fp := waveAmp * math.Cos(ph) * k * (1 + waveSkew*math.Cos(x))
+	at := math.Mod(s, length)
+	if at < 0 {
+		at += length
 	}
-	// The curl: three quarters of a ring just past each crest, open where it meets the wave below.
-	ph := math.Mod(s, length)
-	if ph < 0 {
-		ph += length
+	crest := waveCrest(length)
+	// The front falls from under the curl, not from the crest: the curl takes the crest's place.
+	if at < crest || at > crest+1.5*waveCurl {
+		best = math.Min(best, math.Abs(d-f)/math.Sqrt(1+fp*fp))
 	}
-	const r = 0.006
-	dx, dy := ph-(length/4+r), d-(waveMid+waveAmp-r)
-	if math.Abs(math.Hypot(dx, dy)-r) < waveStroke {
-		return !(dx < 0 && dy < 0)
+	// The curl: a spiral turning in from the crest, its radius shrinking from waveCurl to a third of it over one and a quarter turns.
+	cx, cy := crest, waveMid+waveAmp-waveCurl
+	for _, off := range []float64{-length, 0, length} {
+		dx, dy := at-(cx+off), d-cy
+		r := math.Hypot(dx, dy)
+		if r > waveCurl*1.2 {
+			continue
+		}
+		// Angle from the top of the ring, where the crest line runs into it, turning forward and down.
+		a := math.Atan2(dx, dy)
+		if a < 0 {
+			a += 2 * math.Pi
+		}
+		for turn := 0.0; turn < 1.25; turn++ {
+			t := (a/(2*math.Pi) + turn) / 1.25
+			if t > 1 {
+				break
+			}
+			rr := waveCurl * (1 - 2*t/3)
+			best = math.Min(best, math.Abs(r-rr))
+		}
 	}
-	return false
+	return best
+}
+
+// waveCrest is the arc length within one wave of length at which the skewed crest line peaks.
+func waveCrest(length float64) float64 {
+	// Solve x + skew·sin x = π/2 by Newton's method.
+	x := math.Pi / 2
+	for i := 0; i < 8; i++ {
+		x -= (x + waveSkew*math.Sin(x) - math.Pi/2) / (1 + waveSkew*math.Cos(x))
+	}
+	return x / (2 * math.Pi) * length
 }
 
 // redrawCloth labels each triangle with one of clothRegions flat colours, cleans the labels over the surface and redraws the part's texels in them. With concept views the colours are the concept's, read where a view sees the clothing and carried over the surface to where none does; without, they are the reconstruction's own, its baked light evened out. Light trim lines on the coloured cloth above hips are kept from the old texture, and the most saturated colour below hips carries a drawn wave band along its lower edge. Every part that shared the old texture shares the new one, so the skin the body leaves on the clothing, mapped onto the clothing's texels, takes its colours.
@@ -879,6 +913,64 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 							label[ti] = wave
 						}
 					}
+					// A sliver of the band's colour reaching into another region, a triangle most of whose neighbours are that region, is the projection's ragged edge and takes the region's colour, over and again.
+					for pass := 0; pass < 20; pass++ {
+						var flip [][2]int
+						for ti := range tris {
+							if label[ti] != wave || centre[ti][1] >= hips || centre[ti][1] <= knee {
+								continue
+							}
+							count := map[int]int{}
+							for _, o := range adj[ti] {
+								if label[o] != wave {
+									count[label[o]]++
+								}
+							}
+							for k, n := range count {
+								if 2*n > len(adj[ti]) {
+									flip = append(flip, [2]int{ti, k})
+								}
+							}
+						}
+						if len(flip) == 0 {
+							break
+						}
+						for _, f := range flip {
+							label[f[0]] = f[1]
+						}
+					}
+					// The band's colour standing far out of it is the concept's band showing through the sheer layer over it: it takes its neighbours' colour, over and again.
+					for pass := 0; pass < 50; pass++ {
+						changed := false
+						for ti := range tris {
+							if label[ti] != wave || centre[ti][1] >= hips || centre[ti][1] <= knee {
+								continue
+							}
+							r := bandR[bin(theta(centre[ti]))]
+							if math.IsNaN(r) || rad(centre[ti])-r <= bandOut {
+								continue
+							}
+							votes := map[int]float64{}
+							for _, o := range adj[ti] {
+								if label[o] != wave {
+									votes[label[o]] += area[o]
+								}
+							}
+							best, bw := -1, 0.0
+							for k, v := range votes {
+								if v > bw || (v == bw && k < best) {
+									best, bw = k, v
+								}
+							}
+							if best >= 0 {
+								label[ti] = best
+								changed = true
+							}
+						}
+						if !changed {
+							break
+						}
+					}
 					continue
 				}
 				for ti, t := range tris {
@@ -895,6 +987,56 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 				circ = 2 * math.Pi * radius
 				waveLen = circ / math.Max(1, math.Round(circ/waveLength))
 			}
+		}
+	}
+	// A chart of the atlas stretched far longer along one direction than the rest holds a boundary between colours as a saw of texels, which the stretch draws out into long spikes. Each such chart takes the colour most of its area has, and carries no wave.
+	span := make([]float64, len(tris))
+	for ti, t := range tris {
+		span[ti] = texelSpan(mp.world, m.UVs, t, W, H)
+	}
+	stretched := make([]bool, len(tris))
+	{
+		var spans []float64
+		for ti := range tris {
+			if !above[ti] && span[ti] > 0 {
+				spans = append(spans, span[ti])
+			}
+		}
+		partSpan := 0.0
+		if len(spans) > 0 {
+			partSpan = medianOf(spans)
+		}
+		uf := newIntUnionFind(len(m.Positions))
+		for _, t := range tris {
+			uf.join(t[0], t[1])
+			uf.join(t[0], t[2])
+		}
+		chartSpans := map[int][]float64{}
+		votes := map[int]map[int]float64{}
+		for ti, t := range tris {
+			if above[ti] {
+				continue
+			}
+			c := uf.find(t[0])
+			chartSpans[c] = append(chartSpans[c], span[ti])
+			if votes[c] == nil {
+				votes[c] = map[int]float64{}
+			}
+			votes[c][label[ti]] += area[ti]
+		}
+		for ti, t := range tris {
+			c := uf.find(t[0])
+			if above[ti] || medianOf(chartSpans[c]) < chartStretch*partSpan {
+				continue
+			}
+			stretched[ti] = true
+			best, bw := label[ti], 0.0
+			for k, v := range votes[c] {
+				if v > bw || (v == bw && k < best) {
+					best, bw = k, v
+				}
+			}
+			label[ti] = best
 		}
 	}
 	// Draw: the old texture stays under every part that shares it but the clothing's texels.
@@ -919,6 +1061,7 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 	filled := make([]bool, W*H)
 	isTrim := make([]bool, W*H)
 	drawn := make([]bool, W*H)
+	cover := make([]float64, W*H)
 	for ti, t := range tris {
 		if above[ti] {
 			for _, i := range texels[ti] {
@@ -957,11 +1100,16 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 					ss[j] += circ
 				}
 			}
+			if stretched[ti] {
+				continue
+			}
+			// A texel's width in metres on this triangle: the strokes' edges blend over it.
+			px := math.Sqrt(area[ti] / float64(max(1, len(texels[ti]))))
 			rast(m, t, func(i int, l [3]float64) {
 				s := l[0]*ss[0] + l[1]*ss[1] + l[2]*ss[2]
 				d := l[0]*hs[0] + l[1]*hs[1] + l[2]*hs[2]
-				if owner[i] == int32(ti) && onWave(s, d, waveLen) {
-					drawn[i] = true
+				if owner[i] == int32(ti) {
+					cover[i] = math.Max(cover[i], clamp01((waveStroke-waveDist(s, d, waveLen))/px+0.5))
 				}
 			})
 		case centre[ti][1] >= hips && cent[k][1] < -0.006 && chroma(cent[k]) > 0.025 && cent[k][0] < 0.82:
@@ -994,7 +1142,13 @@ func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee 
 	}
 	for i, d := range drawn {
 		if d {
-			out.Pix[4*i], out.Pix[4*i+1], out.Pix[4*i+2] = trimCol.R, trimCol.G, trimCol.B
+			cover[i] = 1
+		}
+	}
+	for i, c := range cover {
+		if c > 0 {
+			mix := func(a, b uint8) uint8 { return uint8(math.Round(float64(a)*(1-c) + float64(b)*c)) }
+			out.Pix[4*i], out.Pix[4*i+1], out.Pix[4*i+2] = mix(out.Pix[4*i], trimCol.R), mix(out.Pix[4*i+1], trimCol.G), mix(out.Pix[4*i+2], trimCol.B)
 		}
 	}
 	// A swatch of each region's colour in a free block of the atlas, side by side, for the skin kept on the clothing to read as one flat colour.
@@ -1218,4 +1372,20 @@ func (r *ClothReport) paintKept(parts []mvPart, kept [][]bool) [][]bool {
 		})
 	}
 	return rest
+}
+
+// texelSpan is the longest a texel of triangle t reaches over the surface, in metres: the larger singular value of the map from the atlas's texels to the triangle, 0 for a triangle flat in the atlas.
+func texelSpan(world [][3]float64, uvs []math3d.Vec2, t [3]int, W, H int) float64 {
+	du1, dv1 := float64(uvs[t[1]].X-uvs[t[0]].X)*float64(W), float64(uvs[t[1]].Y-uvs[t[0]].Y)*float64(H)
+	du2, dv2 := float64(uvs[t[2]].X-uvs[t[0]].X)*float64(W), float64(uvs[t[2]].Y-uvs[t[0]].Y)*float64(H)
+	det := du1*dv2 - du2*dv1
+	if math.Abs(det) < 1e-12 {
+		return 0
+	}
+	e1, e2 := sub3(world[t[1]], world[t[0]]), sub3(world[t[2]], world[t[0]])
+	// The surface's derivatives along the atlas's two axes.
+	pu := scale3(sub3(scale3(e1, dv2), scale3(e2, dv1)), 1/det)
+	pv := scale3(sub3(scale3(e2, du1), scale3(e1, du2)), 1/det)
+	a, b, c := dot3(pu, pu), dot3(pu, pv), dot3(pv, pv)
+	return math.Sqrt((a + c + math.Sqrt((a-c)*(a-c)+4*b*b)) / 2)
 }
