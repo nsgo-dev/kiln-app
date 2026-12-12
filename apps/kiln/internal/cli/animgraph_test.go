@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"math"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/gltf"
 
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
+	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/scene"
 )
 
 // heroGraph is an animation graph over the skinned template's rig: a speed blend space from idle through walk to run, and a rest state a bool switches to.
@@ -253,6 +255,49 @@ root:
 		got, ok := gltf.SampleMorphWeights(doc.Animations[ai], node, at, nil)
 		if !ok || !slices.EqualFunc(got, want[:], func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-5 }) {
 			t.Fatalf("at %g got %v, want %v", at, got, want)
+		}
+	}
+}
+
+func TestClipGraphStepHold(t *testing.T) {
+	dir := clipRig(t)
+	path := filepath.Join(dir, "rig.glb")
+	doc := loadGLBDoc(t, path)
+	pelvis := slices.IndexFunc(doc.Nodes, func(n gltf.Node) bool { return n.Name == "pelvis" })
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := scene.GLBNodeAnimation{Name: "hold", Times: []float32{0, .5, 1}, Channels: []scene.GLBNodeChannel{{Node: pelvis, Path: "translation", Values: []float32{0, .92, 0, .3, .92, 0, 0, .92, 0}}}}
+	data, _, err = scene.AppendGLBAnimations(data, []scene.GLBNodeAnimation{hold})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the JSON chunk length unchanged when converting the fixture's only sampler to STEP.
+	data = bytes.Replace(data, []byte(`"LINEAR"`), []byte(`"STEP"  `), 1)
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	graph := filepath.Join(dir, "hold.animgraph.yaml")
+	writeTestFile(t, graph, `type: animgraph
+version: 1
+model: rig.glb
+root:
+  layers:
+    - name: body
+      machine:
+        entry: hold
+        states:
+          - {name: hold, clip: hold, loop: false}
+`)
+	clipRun(t, dir, "graph", "-graph", graph, "-duration", "1", "-fps", "24", "-name", "baked")
+	p := newGLBPoser(t, path)
+	for frame := range 25 {
+		at := float64(frame) / 24
+		want := p.pose(t, "hold", at)["pelvis"]
+		got := p.pose(t, "baked", at)["pelvis"]
+		if !got.ApproxEqual(want, 1e-5) || (frame == 6 && want.X != 0) {
+			t.Fatalf("frame %d pelvis %v, want held source %v", frame, got, want)
 		}
 	}
 }

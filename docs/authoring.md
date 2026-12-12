@@ -495,6 +495,8 @@ kiln clip graph rig.glb -graph hero.animgraph.yaml -set speed=0:6 -duration 4 -n
 kiln clip graph rig.glb -graph hero.animgraph.yaml -state jump -duration 1 -o rig.glb
 ```
 
+The graph samples glTF STEP holds and CUBICSPLINE joint curves at the requested frame rate. The baked clip interpolates linearly between samples, so a held pose can start moving one frame before a step. Choose an FPS that aligns the samples with the key times.
+
 Each machine layer starts at its entry, or at `-state` in every layer that has it. `-set` gives a parameter a number, a `from:to` ramp over `-duration` (a sweep across a blend space), `true` or `false`, or for a trigger the second it fires; transitions then follow as in the game, and the report lists the states each layer played. The clip and JSON report preserve each event the state machines fire, including its payload and data, at the output frame that received it. Simultaneous events retain layer order. Modifiers (look-at, IK, foot placement, spring bones) need the game's targets and rays, so they are not applied. A cutscene's `gltfClip: sweep` plays the clip, so `frames` renders it and `check -anim -anim-contacts` reports feet that slide at the blend weights where the walk and run do not line up.
 
 ### Composition order
