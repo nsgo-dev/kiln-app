@@ -312,7 +312,7 @@ func TestLoadEmbeddedGLTFAnimation(t *testing.T) {
 }
 
 func TestSweptClothPlayback(t *testing.T) {
-	for _, mode := range []string{"sweptSelfContact", "meshSelfContact"} {
+	for _, mode := range []string{"sweptSelfContact", "meshSelfContact", "contactGroup"} {
 		t.Run(mode, func(t *testing.T) { testClothPlayback(t, mode) })
 	}
 }
@@ -326,6 +326,15 @@ func testClothPlayback(t *testing.T, mode string) {
 		}
 		return path
 	}
+	setting, other := mode+": true", ""
+	if mode == "contactGroup" {
+		setting = "contactGroup: layers, rate: 47.5"
+		other = `      - id: banner
+        "y": 1.1
+        components:
+          cloth3d: {width: 1, height: 1.5, cols: 4, rows: 6, pins: [topLeft, topRight], contactGroup: layers}
+`
+	}
 	scene := write("flag.scene.yaml", `version: 4
 layers:
   - name: main
@@ -336,8 +345,8 @@ layers:
       - id: flag
         rotX: -1.56
         components:
-          cloth3d: {width: 1, height: 1.5, cols: 8, rows: 12, pins: [topLeft, topRight], disableBending: true, `+mode+`: true, particleRadius: 0.0625}
-`)
+          cloth3d: {width: 1, height: 1.5, cols: 8, rows: 12, pins: [topLeft, topRight], disableBending: true, `+setting+`, particleRadius: 0.0625}
+`+other)
 	write("pan.animation.yaml", `type: animation
 version: 1
 length: 1
@@ -367,6 +376,13 @@ tracks:
 	want := 0
 	if mode == "meshSelfContact" {
 		want = 192
+	}
+	if mode == "contactGroup" {
+		banner := asset.Scene.Built().Cloths["banner"]
+		if banner == nil || banner.SoftWorld != flag.SoftWorld || flag.Rate != 60 {
+			t.Fatal("missing shared solver")
+		}
+		want = 192 + 48
 	}
 	if got := len(flag.SoftWorld.ContactTriangles); got != want {
 		t.Fatalf("contact triangles = %d, want %d", got, want)
