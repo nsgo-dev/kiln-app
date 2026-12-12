@@ -843,6 +843,22 @@ kiln clip [flags] walk|run|idle|idle_alt|attack|attack1|attack2|jump|hit|cast|mi
 | `-travel-speed m/s` |  | walk, run: target ground speed in m/s before in-place removal, instead of -stride; optionally set -cadence |
 | `-trim start,end` |  | retime: start,end seconds of the clip to keep (default all of it) |
 
+## kiln cloth-separate
+
+Move one cloth grid clear of other sheets at rest and write a new scene.
+
+```sh
+kiln cloth-separate [flags] <file.scene.yaml>
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-along string` | `auto` | world direction: auto, x, -x, y, -y, z or -z |
+| `-gap metres` |  | minimum projected clearance in metres; zero uses the sum of each pair's particle radii |
+| `-json` |  | write a JSON report to stdout |
+| `-o file.scene.yaml` |  | new file.scene.yaml next to the input |
+| `-object id` |  | cloth object id to move with its pins |
+
 ## kiln rig
 
 Fit a humanoid skeleton named for NSGo Game's humanoid roles, or a quadruped one, to an unskinned mesh and weight it by geodesic voxel binding, so kiln retarget and gltfClip animate it.
