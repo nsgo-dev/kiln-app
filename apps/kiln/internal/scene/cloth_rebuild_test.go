@@ -63,7 +63,7 @@ func clothSheet() (mvPart, *image.NRGBA) {
 func TestRebuildClothFlattensAndCleans(t *testing.T) {
 	mp, src := clothSheet()
 	parts := []mvPart{mp}
-	rep := rebuildCloth(parts, 1.2)
+	rep := rebuildCloth(parts, nil, 1.2, 0.5, 0.3)
 	if rep.Dropped != 1 {
 		t.Errorf("dropped %d triangles, want the one shard", rep.Dropped)
 	}
@@ -108,5 +108,42 @@ func TestRebuildClothFlattensAndCleans(t *testing.T) {
 	slices.Sort(top)
 	if n := len(top); n < 2 || top[n-1]+top[n-2] < 95*(40*40*2)/100 {
 		t.Errorf("regions %+v, want teal and white over the sheet", rep.Regions)
+	}
+}
+
+// The model's skin kept under the clothing reads its covering region's colour from a swatch: one flat colour, not a stretch across the atlas.
+func TestRebuildClothPaintsKeptSkin(t *testing.T) {
+	mp, _ := clothSheet()
+	m := &mp.d.Parts[0].Mesh
+	for i := range m.UVs {
+		m.UVs[i] = math3d.Vec2{X: 0.75 * m.UVs[i].X, Y: 0.75 * m.UVs[i].Y}
+	}
+	var sm render3d.Mesh
+	for _, p := range [][3]float32{{0.05, 0.7, -0.005}, {0.08, 0.7, -0.005}, {0.05, 0.73, -0.005}} {
+		sm.Positions = append(sm.Positions, math3d.Vec3{X: p[0], Y: p[1], Z: p[2]})
+		sm.UVs = append(sm.UVs, math3d.Vec2{X: 0.9, Y: 0.9})
+		sm.Normals = append(sm.Normals, math3d.Vec3{Z: 1})
+	}
+	sm.Indices = []uint32{0, 1, 2}
+	img := mp.d.Parts[0].Material.BaseColorTexture.Image
+	mp.d.Parts = append(mp.d.Parts, scenemodel.Part{Mesh: sm, Material: scenemodel.Material{BaseColorTexture: &scenemodel.Texture{Image: img}}})
+	skin := mvPart{d: mp.d, pi: 1, kind: "skin"}
+	for _, v := range sm.Positions {
+		skin.world = append(skin.world, [3]float64{float64(v.X), float64(v.Y), float64(v.Z)})
+	}
+	parts := []mvPart{mp, skin}
+	rep := rebuildCloth(parts, nil, 1.2, 0.5, 0.3)
+	rest := rep.paintKept(parts, [][]bool{nil, {true}})
+	if rest[1][0] {
+		t.Fatal("the kept skin was left for recolourKept")
+	}
+	uv := mp.d.Parts[1].Mesh.UVs
+	if uv[0] != uv[1] || uv[0] != uv[2] {
+		t.Fatalf("the kept skin spans the atlas: %v", uv)
+	}
+	out := mp.d.Parts[1].Material.BaseColorTexture.Image
+	w := out.Bounds().Dx()
+	if got, want := out.At(int(uv[0].X*float32(w)), int(uv[0].Y*float32(w))), out.At(40, 40); got != want {
+		t.Errorf("the kept skin reads %v, want the teal region's %v", got, want)
 	}
 }

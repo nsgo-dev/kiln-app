@@ -158,9 +158,6 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 	if skinMat == nil {
 		return rep, errors.New("template body: the model has no skin part; give it toon parts with kiln mesh -toon first")
 	}
-	if o.ClothFrom == ClothFromMesh {
-		rep.Cloth = rebuildCloth(parts, sk.Pos("Neck")[1]+0.02*sk.Height/1.55)
-	}
 	tubes := basebody.Layout(sk)
 	var views []*conceptView
 	if o.Front != nil && o.Back != nil {
@@ -168,12 +165,18 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 			return rep, err
 		}
 	}
+	if o.ClothFrom == ClothFromMesh {
+		rep.Cloth = rebuildCloth(parts, views, sk.Pos("Neck")[1]+0.02*sk.Height/1.55, sk.Pos("Hips")[1], sk.Pos("LeftLowerLeg")[1])
+	}
 	// Which of the model's skin the body replaces, read off the body before it is kept inside the clothing; the skin it leaves, spilt onto the clothing, covers the body as the clothing does.
 	first, err := basebody.Build(tubes)
 	if err != nil {
 		return rep, err
 	}
 	replaced, kept := replacedSkin(parts, newBodySurface(first, nil, nil, nil), triangleTubes(first, tubes), sleeveEnds(parts, sk), sk.Pos("Head")[1], views)
+	if rep.Cloth != nil {
+		rep.Cloth.SkinOnCloth = keepUnderCloth(parts, replaced, kept, sk.Pos("Hips")[1])
+	}
 	// The outfit's pieces stand in for the model's clothing: they hide the body, and the model's clothing goes but for what a generated piece keeps.
 	var pieces []garment.Piece
 	var outfitM garment.Measures
@@ -246,6 +249,9 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 	// The body's surface whole, weighted, before the covered faces go: the clothing reads its weights.
 	surf := newBodySurface(body, infl, jointOf, covered)
 	rep.Reweighted = reweighClothing(parts, skin, surf, had)
+	if rep.Cloth != nil {
+		kept = rep.Cloth.paintKept(parts, kept)
+	}
 	recolourKept(parts, kept)
 	if rep.Outfit != nil {
 		for pi, mp := range parts {
