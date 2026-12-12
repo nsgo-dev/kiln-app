@@ -136,6 +136,9 @@ func (f *fitter) fitBoots() {
 			}
 			rows = append(rows, row{y, median(xs), median(hs), trim > len(hs)/2})
 		}
+		for _, r := range rows {
+			dbg("boot %d y %.3f half %.4f r %.4f trim %v leg %.4f", k, r.y, r.half, r.r, r.trim, f.legAt(k, r.y).radius(V3{1, 0, 0}))
+		}
 		// The boot's top: the highest row of a run up from the ankle without a gap.
 		top := -1
 		for i := range rows {
@@ -144,23 +147,36 @@ func (f *fitter) fitBoots() {
 			}
 			top = i
 		}
-		if top < 8 {
+		if top < 12 {
 			continue
 		}
-		// The cuff: the run of trim down from the top.
+		// The cuff: down from the top while the trim's colour holds or the clothing stands well off the shaft's line below it, a turned-down cuff flaring out over the shaft.
+		shaftAt := func(i int) float64 { return rows[i].half }
 		lo := top
-		for lo > 0 && (rows[lo-1].trim || rows[lo].y-rows[lo-1].y > 0.013 || top-lo < 2) {
+		for lo > 8 {
+			below := shaftAt(lo - 8)
+			if !rows[lo-1].trim && rows[lo-1].half < below+0.01 {
+				break
+			}
 			lo--
 		}
-		if top-lo < 3 || lo < 4 {
+		if top-lo < 3 {
 			continue
 		}
-		shaft := rows[lo-2].r
+		// The shaft: the rows a little below the cuff, where the cloth lies on the leg.
+		cut := lo
+		for cut > 0 && rows[cut].y > rows[lo].y-0.02 {
+			cut--
+		}
+		if cut < 4 {
+			continue
+		}
+		shaft := rows[cut].half
 		tops = append(tops, rows[top].y)
 		cuffs = append(cuffs, rows[lo].y)
-		lower = append(lower, rows[lo].r-shaft)
-		upper = append(upper, rows[top-1].r-shaft)
-		for _, r := range rows[:lo-1] {
+		lower = append(lower, slices.Max([]float64{rows[lo].half, rows[min(lo+1, top)].half, rows[min(lo+2, top)].half})-shaft)
+		upper = append(upper, rows[max(top-1, lo)].half-shaft)
+		for _, r := range rows[:cut+1] {
 			halves = append(halves, [2]float64{r.y, r.half})
 		}
 	}
@@ -169,7 +185,8 @@ func (f *fitter) fitBoots() {
 	}
 	f.m.BootTop = (tops[0] + tops[1]) / 2
 	f.m.BootCuff = (cuffs[0] + cuffs[1]) / 2
-	f.m.BootFlare = [2]float64{clamp((lower[0]+lower[1])/2, 0.004, 0.03), clamp((upper[0]+upper[1])/2, 0.004, 0.03)}
+	f.m.BootFlare = [2]float64{clamp((lower[0]+lower[1])/2, 0.005, 0.03), clamp((upper[0]+upper[1])/2, 0.005, 0.03)}
+	dbg("boots top %.3f cuff %.3f flare %v", f.m.BootTop, f.m.BootCuff, f.m.BootFlare)
 	slices.SortFunc(halves, func(a, b [2]float64) int {
 		switch {
 		case a[0] < b[0]:

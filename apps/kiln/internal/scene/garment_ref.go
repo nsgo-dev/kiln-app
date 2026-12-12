@@ -15,15 +15,20 @@ type clothReference struct {
 	color [][3]float64
 }
 
-// newClothReference gathers the parts kiln mesh -toon calls cloth; nil when there are none.
-func newClothReference(parts []mvPart) *clothReference {
+// newClothReference gathers the parts kiln mesh -toon calls cloth, and the skin the body does not replace, which lies on the clothing, such as a peach brooch taken for skin; replaced marks the skin's triangles by part. It is nil when there is no clothing.
+func newClothReference(parts []mvPart, replaced [][]bool) *clothReference {
 	var tris [][3][3]float64
 	var cols [][3]float64
-	for _, mp := range parts {
-		if mp.kind != "cloth" {
+	for pi, mp := range parts {
+		if mp.kind != "cloth" && mp.kind != "skin" {
 			continue
 		}
+		t := -1
 		forTris(mp, func(a, b, c int) {
+			t++
+			if mp.kind == "skin" && (replaced[pi] == nil || replaced[pi][t]) {
+				return
+			}
 			tris = append(tris, [3][3]float64{mp.world[a], mp.world[b], mp.world[c]})
 			col, ok := texelAt(mp, a, b, c)
 			if !ok {
@@ -33,7 +38,7 @@ func newClothReference(parts []mvPart) *clothReference {
 			cols = append(cols, col)
 		})
 	}
-	if len(tris) == 0 {
+	if len(cols) == 0 {
 		return nil
 	}
 	return &clothReference{bvh: newSurfaceBVH(tris), color: cols}

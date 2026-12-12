@@ -243,6 +243,10 @@ func (f *fitter) sleeve(k int) (Mesh, Mesh) {
 		s := f.alongLimb(tube, p)
 		return stationsAt(st, keys, s).C
 	}
+	if f.ref != nil {
+		// Fitted to a reference, the sleeve moves as the skin under it does, so its rings hidden inside the blouse's shoulder, which would follow the chest there, go: the sleeve starts where it leaves the blouse.
+		g = f.outsideBlouse(g)
+	}
 	sleeve := g.mesh(func(p, n V3) bool { return dot(n, sub(p, axisAt(p))) > 0 })
 	sleeve.Bind, sleeve.Bone, sleeve.Parent = BindBlend, side+"UpperArm", side+"Shoulder"
 	// The cuff: a band round the arm with a rolled lip at each end turning in toward the arm.
@@ -509,9 +513,10 @@ func (f *fitter) brooch() []Part {
 	if !ok {
 		return nil
 	}
-	R := 0.033
-	if f.m.Brooch > 0 {
-		R = f.m.Brooch
+	R := math.Max(0.033, f.m.Brooch)
+	if f.ref != nil {
+		// The blouse's normal at the collar's point tips up toward the neck, which lays the fan flat; the reference's shell stands facing forward.
+		n = norm(V3{n[0], 0.25 * n[1], n[2]})
 	}
 	base := add(p, scale(n, collarLift+0.012))
 	m := shell(base, n, R)
@@ -581,4 +586,37 @@ func shell(base, n V3, R float64) Mesh {
 // mat is a piece's opaque material named name in colour c, with the clothing's outline.
 func (f *fitter) mat(name string, c [3]float64) Material {
 	return Material{Name: name, Color: c, Alpha: 1, Outline: 1}
+}
+
+// outsideBlouse drops the grid's leading rings that lie wholly inside the blouse's body, f.shell, keeping the last of them so the sleeve still starts under the blouse.
+func (f *fitter) outsideBlouse(g grid) grid {
+	inside := func(p V3) bool {
+		o := V3{f.axis[0], p[1], f.axis[1]}
+		v := V3{p[0] - o[0], 0, p[2] - o[2]}
+		r := length(v)
+		if r < 1e-6 {
+			return true
+		}
+		q, _, ok := farthestHit(f.shell, o, scale(v, 1/r), 0.5)
+		return ok && length(sub(q, o)) > r
+	}
+	first := 0
+	for r := range g.rows {
+		all := true
+		for _, p := range g.rows[r] {
+			if !inside(p) {
+				all = false
+				break
+			}
+		}
+		if !all {
+			break
+		}
+		first = r
+	}
+	if first == 0 || first > len(g.rows)-3 {
+		return g
+	}
+	g.rows, g.uv, g.hang = g.rows[first:], g.uv[first:], g.hang[first:]
+	return g
 }

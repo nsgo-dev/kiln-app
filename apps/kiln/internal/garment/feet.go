@@ -81,15 +81,8 @@ func (f *fitter) boots() []Part {
 		for r := 0; r <= rows; r++ {
 			t := float64(r) / rows
 			y := lerp(top-0.008, lo, t)
-			ring := f.bootRing(k, y, 0)
-			g.rows = append(g.rows, ring)
+			g.rows = append(g.rows, f.bootRing(k, y, 0))
 			g.uv = append(g.uv, ringUV(bootSegs, t))
-			// The shaft's last few centimetres above the ankle turn with the foot, the one ring that bends, so the foot does not cut through it as the ankle flexes.
-			hang := make([]float64, len(ring))
-			for i := range hang {
-				hang[i] = smoothstep(ankle[1]+0.005, ankle[1]+0.05, y)
-			}
-			g.hang = append(g.hang, hang)
 		}
 		shaft := g.mesh(outward)
 		// The cuff: a band standing off the shaft, with a lip turning in at the top; the trim along its lower edge and a rolled white piping round its top.
@@ -131,21 +124,28 @@ func (f *fitter) boots() []Part {
 			}
 			pearls.appendMesh(sphere(add(best, scale(d, 0.003)), 0.0065, 6, 12))
 		}
-		for _, m := range []*Mesh{&cuff, &trim, &pearls} {
+		for _, m := range []*Mesh{&shaft, &cuff, &trim, &pearls} {
 			m.Bind, m.Bone = BindBone, side+"LowerLeg"
 		}
-		shaft.Bind, shaft.Bone, shaft.Parent = BindBlend, side+"LowerLeg", side+"Foot"
 		foot := f.bootFoot(k)
 		foot.Bind, foot.Bone = BindBone, side+"Foot"
 		footMat := f.mat("BootFoot", [3]float64{1, 1, 1})
 		footMat.Texture = soleBand(f.m.Boot, f.m.BootTrim)
 		sfx := [2]string{"L", "R"}[k]
+		if f.ref != nil {
+			// Fitted to a reference, the shaft and the foot are one mesh in the foot's material, the shaft on the texture's plain white, so where the foot rises into the shaft at the ankle the two are one surface moving as the skin under it does.
+			for i := range shaft.UV {
+				shaft.UV[i][0] = 0.25
+			}
+			shaft.appendMesh(foot)
+			parts = append(parts, Part{Name: "Boot" + sfx, Mesh: shaft, Material: footMat, Covers: true})
+		} else {
+			parts = append(parts, Part{Name: "BootShaft" + sfx, Mesh: shaft, Material: f.mat("Boots", f.m.Boot), Covers: true}, Part{Name: "BootFoot" + sfx, Mesh: foot, Material: footMat, Covers: true})
+		}
 		parts = append(parts,
-			Part{Name: "BootShaft" + sfx, Mesh: shaft, Material: f.mat("Boots", f.m.Boot), Covers: true},
 			Part{Name: "BootCuff" + sfx, Mesh: cuff, Material: f.mat("BootCuffs", f.m.BootTrim), Covers: true},
 			Part{Name: "BootTrim" + sfx, Mesh: trim, Material: f.mat("BootTrim", f.m.White)},
 			Part{Name: "BootPearls" + sfx, Mesh: pearls, Material: f.mat("Pearls", f.m.Pearl)},
-			Part{Name: "BootFoot" + sfx, Mesh: foot, Material: footMat, Covers: true},
 		)
 	}
 	return parts
@@ -215,6 +215,10 @@ func (f *fitter) bootFoot(k int) Mesh {
 	g.rows = append(g.rows, ring(section{add(tip.C, scale(tdir, 0.008)), tip.U, tip.V, tip.A, tip.B, tip.N}, 0.45, ease*0.8, 0), pole(tip, tdir, 0.02))
 	for r := range g.rows {
 		g.uv = append(g.uv, ringUV(bootSegs, float64(r)/float64(len(g.rows)-1)))
+	}
+	// Over a reference the foot takes its shape: the vamp's taper and the toe's point, but never in through the foot.
+	if f.ref != nil {
+		f.conformRings(&g, 0.004, 0.02)
 	}
 	centre := func(p V3) V3 {
 		best, bc := math.Inf(1), st[0].C
