@@ -473,6 +473,13 @@ tracks:
 			t.Fatalf("sheet peak changed at %s fps", fps)
 		}
 	}
+	grouped := strings.ReplaceAll(vertical+horizontal, "width: 1", "contactGroup: layers\n            width: 1")
+	for _, fps := range []string{"1", "24", "120"} {
+		self := check(grouped, fps)
+		if len(paired) > 0 || len(self) > 0 {
+			t.Fatalf("contact group at %s fps: self %+v pair %+v", fps, self, paired)
+		}
+	}
 	check(vertical+strings.Replace(horizontal, "2.91", "1.39", 1), "1")
 	if len(paired) != 1 || paired[0].MaxTime != 0 || paired[0].MaxFrame != 1 {
 		t.Fatalf("missing initial crossing: %+v", paired)
