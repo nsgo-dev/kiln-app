@@ -72,7 +72,7 @@ var toonDebugColors = [toonPartCount][3]float32{
 type ToonOptions struct {
 	// Face is the share, 0 to 1, by which the face's normals turn toward those of an ellipsoid around the head, so cel bands cross the face as they cross a ball, without the shadows of the nose, lips and cheeks, and the inverted-hull outline does not trace them.
 	Face float32
-	// Ring is the strength, 0 to 1, of the angel ring painted into the hair's base colour texture: a bright band around the crown, broken by the strands. It is painted, not shaded, because NSGo Game's toon shading has no specular to draw it with (https://github.com/nsgo-dev/nsgo-game/issues/3914).
+	// Ring is the strength, 0 to 1, of the hair's angel ring: a cel highlight the toon shader draws as a band across the strands, which rings the crown and slides along the hair as the view and the light move.
 	Ring float32
 	// Lines is the strength, 0 to 1, of the ink painted into the clothes' base colour texture along creases.
 	Lines float32
@@ -102,19 +102,11 @@ type ToonHead struct {
 	NeckY  float32    `json:"neckY"`
 }
 
-// ToonHairCap is the sphere the top of the hair lies on, which the angel ring circles, in rest world coordinates.
-type ToonHairCap struct {
-	Center [3]float32 `json:"center"`
-	Radius float32    `json:"radius"`
-}
-
 // ToonReport is what ToonCharacter did.
 type ToonReport struct {
 	Parts        []ToonPartReport `json:"parts"`
 	Head         *ToonHead        `json:"head,omitempty"`
-	HairCap      *ToonHairCap     `json:"hairCap,omitempty"`
 	FaceVertices int              `json:"faceVertices,omitempty"`
-	RingTexels   int              `json:"ringTexels,omitempty"`
 	LineTexels   int              `json:"lineTexels,omitempty"`
 	MouthTexels  int              `json:"mouthTexels,omitempty"`
 }
@@ -146,7 +138,7 @@ type toonTri struct {
 	part   uint8
 }
 
-// ToonCharacter splits the visible meshes of b, an upright character from an image-to-3D generator with one material over a texture atlas, into face, skin, hair and cloth parts by the colours of their texture and the head it finds, gives each a material of its own carrying its ToonLook, keeps the hair opaque, turns the face normals toward a head ellipsoid (opts.Face), and paints an angel ring into the hair (opts.Ring) and crease ink into the clothes (opts.Lines). It returns the looks by the MaterialID of the parts that draw them, for EncodeGLBToon. Parts with morph targets or levels of detail are refused, as their targets and levels cannot follow the split.
+// ToonCharacter splits the visible meshes of b, an upright character from an image-to-3D generator with one material over a texture atlas, into face, skin, hair and cloth parts by the colours of their texture and the head it finds, gives each a material of its own carrying its ToonLook, keeps the hair opaque, turns the face normals toward a head ellipsoid (opts.Face), gives the hair a strand highlight for its angel ring (opts.Ring) and paints crease ink into the clothes (opts.Lines). It returns the looks by the MaterialID of the parts that draw them, for EncodeGLBToon. Parts with morph targets or levels of detail are refused, as their targets and levels cannot follow the split.
 func ToonCharacter(b *scenemodel.Built, opts ToonOptions) (ToonReport, map[uint32]ToonLook, error) {
 	var rep ToonReport
 	if b == nil {
@@ -292,7 +284,7 @@ func ToonCharacter(b *scenemodel.Built, opts ToonOptions) (ToonReport, map[uint3
 		}
 	}
 
-	// Texture paint: the angel ring into hair texels and crease ink into cloth texels, read from the original images and written to copies, so texels two triangles share are painted once.
+	// Texture paint: crease ink into cloth texels and the mouth into face texels, read from the original images and written to copies, so texels two triangles share are painted once.
 	painted := map[*image.NRGBA]*image.NRGBA{}
 	copyOf := func(img *image.NRGBA) *image.NRGBA {
 		if c, ok := painted[img]; ok {
@@ -302,21 +294,6 @@ func ToonCharacter(b *scenemodel.Built, opts ToonOptions) (ToonReport, map[uint3
 		copy(c.Pix, img.Pix)
 		painted[img] = c
 		return c
-	}
-	if opts.Ring > 0 && !opts.Debug {
-		hairMean := meanPartColor(tris, toonHair)
-		ringCap := fitHairCap(tris, head)
-		rep.HairCap = &ToonHairCap{Center: [3]float32{ringCap.center.X, ringCap.center.Y, ringCap.center.Z}, Radius: ringCap.radius}
-		for t := range tris {
-			tr := &tris[t]
-			s := &srcs[tr.src]
-			if tr.part != toonHair || s.tex == nil {
-				continue
-			}
-			rep.RingTexels += paintToonTriangle(s, tr, copyOf(s.tex), func(p, n math3d.Vec3, c [3]float32) ([3]float32, bool) {
-				return ringCap.angelRing(p, n, c, hairMean, opts.Ring)
-			})
-		}
 	}
 	var crease []float32
 	if (opts.Lines > 0 || opts.Face > 0) && !opts.Debug {
@@ -396,6 +373,9 @@ func ToonCharacter(b *scenemodel.Built, opts ToonOptions) (ToonReport, map[uint3
 		o := *looks[k].Outline
 		o.Color = outlineColor(meanPartColor(tris, uint8(k)))
 		looks[k].Outline = &o
+	}
+	if opts.Ring > 0 && !opts.Debug {
+		looks[toonHair].Toon = hairRing(looks[toonHair].Toon, meanPartColor(tris, toonHair), opts.Ring)
 	}
 
 	// Split each source part into its toon parts.
@@ -1175,122 +1155,22 @@ func (h toonHeadShape) faceNormal(p, n math3d.Vec3, share float32) math3d.Vec3 {
 	return normalize3(n.Scale(1 - w).Add(e.Scale(w)))
 }
 
-// toonHairCap is the sphere the top of the hair lies on, which the angel ring circles: the face's ellipsoid sits low in the head, under the fringe, so a band measured from it lands on the bangs rather than around the crown.
-type toonHairCap struct {
-	center math3d.Vec3
-	radius float32
-}
-
-// fitHairCap fits a sphere, by least squares, to the hair above the brows within reach of the head's axis, area-weighted; with too little hair there, or a fit that does not take in the top of the head, it is the sphere around the head's ellipsoid.
-func fitHairCap(tris []toonTri, head toonHeadShape) toonHairCap {
-	fallback := toonHairCap{center: head.center, radius: max(head.radii.X, head.radii.Y)}
-	brow := head.center.Y + 0.3*head.radii.Y
-	reach := 2.2 * head.radii.X
-	// Normal equations of |p|^2 = 2a·p + d, in coordinates about the head's centre.
-	var m [4][5]float64
-	var top float32 = -math.MaxFloat32
-	n := 0
-	for i := range tris {
-		tr := &tris[i]
-		if tr.part != toonHair {
-			continue
-		}
-		d := tr.centroid.Sub(head.center)
-		if tr.centroid.Y < brow || d.X*d.X+d.Z*d.Z > reach*reach {
-			continue
-		}
-		top = max(top, tr.centroid.Y)
-		row := [5]float64{2 * float64(d.X), 2 * float64(d.Y), 2 * float64(d.Z), 1, float64(d.LenSq())}
-		w := float64(tr.area)
-		for r := range 4 {
-			for c := range 5 {
-				m[r][c] += w * row[r] * row[c]
-			}
-		}
-		n++
-	}
-	if n < 32 {
-		return fallback
-	}
-	// Gaussian elimination with partial pivoting.
-	for col := range 4 {
-		piv := col
-		for r := col + 1; r < 4; r++ {
-			if math.Abs(m[r][col]) > math.Abs(m[piv][col]) {
-				piv = r
-			}
-		}
-		if math.Abs(m[piv][col]) < 1e-18 {
-			return fallback
-		}
-		m[col], m[piv] = m[piv], m[col]
-		for r := range 4 {
-			if r == col {
-				continue
-			}
-			f := m[r][col] / m[col][col]
-			for c := col; c < 5; c++ {
-				m[r][c] -= f * m[col][c]
-			}
-		}
-	}
-	a := [4]float64{}
-	for r := range 4 {
-		a[r] = m[r][4] / m[r][r]
-	}
-	r2 := a[3] + a[0]*a[0] + a[1]*a[1] + a[2]*a[2]
-	if r2 <= 0 {
-		return fallback
-	}
-	c := head.center.Add(math3d.Vec3{X: float32(a[0]), Y: float32(a[1]), Z: float32(a[2])})
-	fit := toonHairCap{center: c, radius: float32(math.Sqrt(r2))}
-	// A sane cap is about the head's size and reaches the top of the hair.
-	if fit.radius < 0.7*fallback.radius || fit.radius > 3*fallback.radius || math.Abs(float64(c.Y+fit.radius-top)) > 0.35*float64(fit.radius) {
-		return fallback
-	}
-	return fit
-}
-
-// Angel ring placement, in degrees of elevation above the hair cap's centre: the band's middle, the half-width it holds at full strength and the half-width at which it has faded out, and the same for the shade below it.
+// Angel ring shape: the strand highlight's size and edge softness, in NSGo Game's toon specular terms, and how far the hair's own colour is lifted toward white to colour it.
 const (
-	ringElevation  = 40
-	ringFull       = 1.5
-	ringFade       = 3.5
-	ringShadeBelow = 7.5
-	ringShadeFull  = 1.2
-	ringShadeFade  = 4
+	ringSize       = 0.06
+	ringSmoothness = 0.03
+	ringLift       = 0.75
 )
 
-// angelRing returns c, a hair texel's sRGB colour at p with normal n, with the angel ring painted over it: a band of sheen around the crown at ringElevation degrees above the cap's centre, at the same height all the way round and fading out over several degrees, so its edges stay smooth and follow the hair at any texture resolution, over a thin shade just below it that gives mid and dark hair the contrast to show the band; pale hair, which needs none, gets little of it. The strands painted into the texture break the band up as they break the light: a texel lighter than the hair's mean takes more sheen and a darker one, the gap between strands, less. Where a strand turns away from the head the band fades.
-func (h toonHairCap) angelRing(p, n math3d.Vec3, c, hairMean [3]float32, strength float32) ([3]float32, bool) {
-	d := p.Sub(h.center)
-	r := float32(math.Sqrt(float64(d.X*d.X + d.Z*d.Z)))
-	if d.Y <= 0 || r <= 1e-6 || h.radius <= 0 || d.Len() > 1.6*h.radius {
-		return c, false
-	}
-	elev := float32(math.Atan2(float64(d.Y), float64(r))) * 180 / math.Pi
-	off := float32(math.Abs(float64(elev - ringElevation)))
-	band := 1 - smoothstep32(ringFull, ringFade, off)
-	_, _, hv := hsv(hairMean)
-	shade := (1 - smoothstep32(ringShadeFull, ringShadeFade, float32(math.Abs(float64(elev-ringElevation+ringShadeBelow))))) * 0.3 * (1 - smoothstep32(0.55, 0.85, hv))
-	if band <= 0 && shade <= 0 {
-		return c, false
-	}
-	facing := smoothstep32(0.2, 0.6, n.Dot(normalize3(d)))
-	strand := clamp32(1+2.5*(toonLuma(c)-toonLuma(hairMean)), 0.3, 1)
-	k := band * facing * strand * strength
-	sh := shade * facing * strength
-	if k <= 0 && sh <= 0 {
-		return c, false
-	}
-	// The highlight is the hair's own colour lifted toward white, so it reads as a sheen on that hair rather than a white stripe; the shade is the hair darkened toward its own hue.
-	var outC [3]float32
+// hairRing returns t with the angel ring of hair of mean sRGB colour hairMean at strength: a strand highlight, which the toon shader draws as a band across strands running along the part's local Y axis, so on upright hair it rings the crown. Its colour is the hair's own lifted toward white, so it reads as a sheen on that hair rather than a white stripe.
+func hairRing(t ToonBands, hairMean [3]float32, strength float32) ToonBands {
+	var c [3]float32
 	for i := range 3 {
-		hl := 1 - (1-hairMean[i])*0.25
-		v := c[i] * (1 - sh)
-		outC[i] = v + (hl-v)*k
+		c[i] = srgbToLinear32(1-(1-hairMean[i])*(1-ringLift)) * strength
 	}
-	return outC, true
+	t.Specular = srgbHex(c[0], c[1], c[2])
+	t.SpecularSize, t.SpecularSmoothness, t.SpecularStrands = ringSize, ringSmoothness, true
+	return t
 }
 
 // toonLuma is the luma of an sRGB colour.

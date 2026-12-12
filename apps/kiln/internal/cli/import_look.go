@@ -98,6 +98,7 @@ toon:
   smoothness: 0.1
   threshold: 0.05
   shadowColor: "#b8a6d0"
+  shadowColorKeyOnly: true
 procedural:
   kind: gradient
   direction: radial
@@ -114,6 +115,7 @@ toon:
   smoothness: 0.06
   threshold: 0.05
   shadowColor: "#b8a6d0"
+  shadowColorKeyOnly: true
   rim: 0.15
 outline:
   color: "#4e4155"

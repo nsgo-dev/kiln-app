@@ -249,27 +249,6 @@ func TestStudioLightingDimsOnlyAllToon(t *testing.T) {
 	}
 }
 
-// TestFitHairCap checks that the angel ring's sphere is fitted to the hair over the crown, not to the face's ellipsoid below it.
-func TestFitHairCap(t *testing.T) {
-	head := toonHeadShape{center: math3d.Vec3{Y: 1.1}, radii: math3d.Vec3{X: 0.06, Y: 0.06, Z: 0.06}, facing: math3d.Vec3{Z: 1}}
-	want := toonHairCap{center: math3d.Vec3{X: 0.01, Y: 1.12, Z: -0.01}, radius: 0.09}
-	var tris []toonTri
-	for e := 5; e <= 85; e += 10 {
-		for a := 0; a < 360; a += 15 {
-			el, az := float64(e)*math.Pi/180, float64(a)*math.Pi/180
-			d := math3d.Vec3{X: float32(math.Cos(el) * math.Sin(az)), Y: float32(math.Sin(el)), Z: float32(math.Cos(el) * math.Cos(az))}
-			tris = append(tris, toonTri{centroid: want.center.Add(d.Scale(want.radius)), area: 1, part: toonHair})
-		}
-	}
-	got := fitHairCap(tris, head)
-	if got.center.Sub(want.center).Len() > 1e-3 || math.Abs(float64(got.radius-want.radius)) > 1e-3 {
-		t.Errorf("cap = %+v, want %+v", got, want)
-	}
-	if fb := fitHairCap(tris[:5], head); fb.center != head.center {
-		t.Errorf("cap from 5 triangles = %+v, want the head's sphere", fb)
-	}
-}
-
 // TestExportedSkipsDropsEncodedToonLooks checks that the toon shading and outline ExportGLB reports dropping are not reported for a material EncodeGLBToon writes its look into, but are for a toon material it has no look for, under the name the material is exported with.
 func TestExportedSkipsDropsEncodedToonLooks(t *testing.T) {
 	tri := render3d.Mesh{Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}}, Normals: []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}}, Indices: []uint32{0, 1, 2}}

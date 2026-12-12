@@ -225,10 +225,8 @@ type Session struct {
 	auxR         *scenemodel.Renderer
 	restoreClay  func()
 	restoreColor func()
-	// restoreOutline puts back the screen outline widths scaleScreenOutlines changed.
-	restoreOutline func()
-	depthFormat    gpu.TextureFormat
-	closed         bool
+	depthFormat  gpu.TextureFormat
+	closed       bool
 }
 
 // NewSession validates o and creates the device and scene renderer for b. The returned Session's Options carry the resolved MSAA, and DeviceInfo the device: with DeviceGPU and no hardware GPU it fails with ErrNoHardwareGPU; with DeviceAuto, and with DeviceGPU for a configuration the hardware renderer cannot draw, it renders on the software GPU and says why in DeviceInfo.Fallback.
@@ -252,7 +250,6 @@ func NewSession(b *scenemodel.Built, o Options) (*Session, error) {
 	if o.Shading == ShadingClay {
 		s.restoreClay = ApplyClayOverride(b)
 	}
-	s.restoreOutline = scaleScreenOutlines(b, o.SS)
 	msaa, fromScene := o.MSAA, o.MSAA == 0
 	if fromScene {
 		msaa = 1
@@ -286,7 +283,6 @@ func NewSession(b *scenemodel.Built, o Options) (*Session, error) {
 		}
 	}
 	if err != nil {
-		s.restoreOutline()
 		if s.restoreClay != nil {
 			s.restoreClay()
 			s.restoreClay = nil
@@ -310,35 +306,6 @@ func NewSession(b *scenemodel.Built, o Options) (*Session, error) {
 		}
 	}
 	return s, nil
-}
-
-// scaleScreenOutlines multiplies the width of every screen-space outline in b by ss and returns a func that puts the widths back. NSGo Game sizes a screen outline in pixels of the target it draws into, and a session draws into a target ss times the output's size, so without the scale a supersampled frame's outlines come out 1/ss as wide, broken into dashes along thin parts; NSGo Game's depth of field takes the same pixel scale, and outlines have none yet (https://github.com/nsgo-dev/nsgo-game/issues/3915).
-func scaleScreenOutlines(b *scenemodel.Built, ss int) func() {
-	if b == nil || ss <= 1 {
-		return func() {}
-	}
-	type saved struct {
-		m     *scenemodel.Material
-		width float32
-	}
-	var changed []saved
-	for _, d := range b.Drawables {
-		if d == nil {
-			continue
-		}
-		for i := range d.Parts {
-			m := &d.Parts[i].Material
-			if m.OutlineScreen && m.OutlineWidth > 0 {
-				changed = append(changed, saved{m, m.OutlineWidth})
-				m.OutlineWidth *= float32(ss)
-			}
-		}
-	}
-	return func() {
-		for _, c := range changed {
-			c.m.OutlineWidth = c.width
-		}
-	}
 }
 
 // Options returns the session's options with defaults applied.
@@ -452,6 +419,7 @@ func (s *Session) open(msaa int) error {
 			ShadowResolution:       uint32(s.opts.ShadowRes),
 			FogVolumeShadowSamples: s.opts.FogShadowSamples,
 			LinearOutput:           true,
+			OutlinePixelScale:      float32(s.opts.SS),
 		})
 		if err != nil {
 			_ = post.Close()
@@ -505,6 +473,7 @@ func (s *Session) open(msaa int) error {
 		SampleCount:            msaa,
 		ShadowResolution:       uint32(s.opts.ShadowRes),
 		FogVolumeShadowSamples: s.opts.FogShadowSamples,
+		OutlinePixelScale:      float32(s.opts.SS),
 	})
 	if err != nil {
 		closeAll()
@@ -878,10 +847,6 @@ func (s *Session) Close() error {
 	}
 	if s.auxSR != nil {
 		s.auxSR.Close()
-	}
-	if s.restoreOutline != nil {
-		s.restoreOutline()
-		s.restoreOutline = nil
 	}
 	if s.restoreClay != nil {
 		s.restoreClay()

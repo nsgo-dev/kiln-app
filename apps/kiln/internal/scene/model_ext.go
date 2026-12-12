@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 )
 
-// handledModelExtensions are the glTF extensions NSGo Game's loader reads, decodes or converts, so a model using them renders as authored. They do not all survive a written .glb: NSGo Game's exporter writes back only unlit, emissive strength, clearcoat, transmission, ior, sheen, diffuse transmission and texture transform, so variants, lightmaps and VRMC spring bones are dropped by kiln mesh and kiln export without this warning. Lights from KHR_lights_punctual are reported by checkModelObject instead, since they depend on modelLights.
+// handledModelExtensions are the glTF extensions NSGo Game's loader reads, decodes or converts, so a model using them renders as authored. They do not all survive a written .glb: NSGo Game's exporter writes back only unlit, emissive strength, clearcoat, transmission, ior, sheen, diffuse transmission with the volume that makes it solid, and texture transform, so variants, lightmaps and VRMC spring bones are dropped by kiln mesh and kiln export without this warning. Lights from KHR_lights_punctual are reported by checkModelObject instead, since they depend on modelLights.
 var handledModelExtensions = map[string]bool{
 	"KHR_materials_unlit":             true,
 	"KHR_materials_emissive_strength": true,
@@ -43,11 +43,30 @@ func UnhandledModelExtensions(doc *gltf.Document) []string {
 	}
 	var out []string
 	for _, ext := range doc.ExtensionsUsed {
-		if !handledModelExtensions[ext] && (ext != extMToon || !mtoonFromToonLooks(doc)) {
+		if !handledModelExtensions[ext] && (ext != extMToon || !mtoonFromToonLooks(doc)) && (ext != extVolume || !volumeOnlyForSubsurface(doc)) {
 			out = append(out, ext)
 		}
 	}
 	return out
+}
+
+// extVolume is the glTF extension that gives a material a thickness; NSGo Game reads it only as the radius of a subsurface from KHR_materials_diffuse_transmission, and writes it for a solid subsurface.
+const extVolume = "KHR_materials_volume"
+
+// volumeOnlyForSubsurface reports whether every material of doc with a KHR_materials_volume extension also has KHR_materials_diffuse_transmission, so the volume only makes its subsurface solid, which NSGo Game reads and writes again.
+func volumeOnlyForSubsurface(doc *gltf.Document) bool {
+	any := false
+	for i := range doc.Materials {
+		m := &doc.Materials[i]
+		if m.Volume == nil {
+			continue
+		}
+		if m.DiffuseTransmission == nil {
+			return false
+		}
+		any = true
+	}
+	return any
 }
 
 // mtoonFromToonLooks reports whether every material of doc with a VRMC_materials_mtoon extension also carries a ToonLook, which Kiln draws and writes the extension from again, so the extension loses nothing.

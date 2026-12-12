@@ -47,7 +47,7 @@ func DefaultAssetEnvironment() (scenemodel.Environment, error) {
 	return BuildEnvironment(DefaultAssetEnvironmentDoc())
 }
 
-// ApplyStudioLighting replaces b.Lights with a calibrated three-point lookdev rig (warm key with shadows, cool fill, neutral back rim; a scene drawn all in toon shading takes a dimmer key and fill only) and ensures soft studio ambient fill and backdrop sky when the scene lacks one.
+// ApplyStudioLighting replaces b.Lights with a calibrated three-point lookdev rig (warm key with shadows, cool fill, neutral back rim, at about a quarter of the intensity for a scene drawn all in toon shading) and ensures soft studio ambient fill and backdrop sky when the scene lacks one.
 // The returned closure restores b.Lights and b.Environment verbatim.
 func ApplyStudioLighting(b *scenemodel.Built) func() {
 	if b == nil {
@@ -72,19 +72,16 @@ func ApplyStudioLighting(b *scenemodel.Built) func() {
 		}
 	}
 
-	// Toon bands map N·L straight to flat colours, and NSGo Game's toon shading gives a surface every light at least its shadow colour's share, whichever way the light faces, so the lights of the rig add up rather than fall off: a scene drawn all in toon shading takes a key and a dim fill that, with the ambient light, sum to about one on the lit side, without tone mapping, so its textures keep their painted colours there. It takes no back rim, which would add its shadow-tinted share across the front and push warm skin past its painted colour into a flat pink; toon materials draw their own rim (https://github.com/nsgo-dev/nsgo-game/issues/3916). A scene that also draws PBR surfaces keeps the full rig, which those need.
+	// Toon bands map N·L straight to flat colours with no energy-conserving specular to darken them, so a scene drawn all in toon shading takes the rig at about a quarter of the intensity, as kiln import -look toon lights it, and no tone mapping, so its textures keep their painted colours. Kiln's toon materials take the shadow colour's share from the key light alone, so the back rim adds nothing across the front. A scene that also draws PBR surfaces keeps the full rig, which those need.
 	toon := allToonShaded(b)
+	scale := float32(1)
 	if toon {
-		b.Lights = []*scenemodel.Light{
-			makeDir("_studio_key", "#fff4e6", 0.62, true, -0.65, 0.60),
-			makeDir("_studio_fill", "#c8dcff", 0.12, false, -0.35, -0.85),
-		}
-	} else {
-		b.Lights = []*scenemodel.Light{
-			makeDir("_studio_key", "#fff4e6", 2.6, true, -0.65, 0.60),
-			makeDir("_studio_fill", "#c8dcff", 0.9, false, -0.35, -0.85),
-			makeDir("_studio_rim", "#ffe8d0", 1.3, false, -0.55, 2.75),
-		}
+		scale = 0.27
+	}
+	b.Lights = []*scenemodel.Light{
+		makeDir("_studio_key", "#fff4e6", 2.6*scale, true, -0.65, 0.60),
+		makeDir("_studio_fill", "#c8dcff", 0.9*scale, false, -0.35, -0.85),
+		makeDir("_studio_rim", "#ffe8d0", 1.3*scale, false, -0.55, 2.75),
 	}
 
 	env := origEnv

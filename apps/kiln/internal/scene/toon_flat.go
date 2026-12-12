@@ -14,7 +14,7 @@ import (
 //
 // Each part's texels split into regions by colour (flatPalette over flatKey colours, lightness weighed by flatRegionLight), so a teal trim and the pale cloth beside it are two regions while the light and shadow on one cloth are one. Within each region, the shading is the region's lightness blurred over flatShadeRadius texels (two box passes, reading only texels of the same region, so neither a neighbouring colour nor the empty space around a chart darkens it), and each texel is scaled by the region's lit lightness, the flatLitShare quantile, over that shading, within flatRatioMin and flatRatioMax: a low-frequency gradient goes flat, a detail finer than the blur keeps its contrast. Nothing is snapped by lightness, so no edge follows a luminance contour; a region's edge is a change of colour the design drew.
 //
-// Hair's sheen above its lit lightness is pressed to flatHairSheen of its height, since the toon step paints its own angel ring. An edge-keeping filter (flatDenoise) then takes out the generator's texel noise, the plain areas of each region take its one colour (flatEvenRegions), which is most of what keeps the texture small, and the space around the charts grows flatGutter texels from their new colours.
+// Hair's sheen above its lit lightness is pressed to flatHairSheen of its height, since the toon step gives the hair a shaded angel ring. An edge-keeping filter (flatDenoise) then takes out the generator's texel noise, the plain areas of each region take its one colour (flatEvenRegions), which is most of what keeps the texture small, and the space around the charts grows flatGutter texels from their new colours.
 const (
 	flatRegionsMax   = 12
 	flatChromaWeight = 5.0
@@ -360,7 +360,7 @@ func flatEvenRegions(c [][3]float64, region []int16, regionPart []int, w, h int)
 	return out
 }
 
-// flatEven is, by part, how near a region's colour, in flatKey space, a delit texel takes it fully and how far it keeps its own; hair goes flatter, as its strands' painted sheen is shading the toon step paints back as an angel ring.
+// flatEven is, by part, how near a region's colour, in flatKey space, a delit texel takes it fully and how far it keeps its own; hair goes flatter, as its strands' painted sheen is shading the toon step gives back as a shaded angel ring.
 var flatEven = [toonPartCount][2]float32{toonCloth: {0.045, 0.1}, toonSkin: {0.045, 0.1}, toonFace: {0.045, 0.1}, toonHair: {0.15, 0.3}}
 
 // flatEvenEdge is how many texels around another region's edge keep their own colours.

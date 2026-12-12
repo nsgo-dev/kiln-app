@@ -48,6 +48,7 @@ func (s *Session) openPNG16(w, h, msaa int, depthFmt gpu.TextureFormat) error {
 		ShadowResolution:       uint32(s.opts.ShadowRes),
 		FogVolumeShadowSamples: s.opts.FogShadowSamples,
 		LinearOutput:           true,
+		OutlinePixelScale:      float32(s.opts.SS),
 	})
 	if err != nil {
 		_ = rt.Close()
