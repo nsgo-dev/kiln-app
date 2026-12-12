@@ -12,14 +12,13 @@ type MeshHair struct {
 	Colors [][3]RGB
 }
 
-// surface is the generated hair cleaned and welded, with what the strands are traced over it by: each vertex's normal, its geodesic distance from the crown and the direction the hair flows there.
+// surface is the generated hair cleaned, welded and smoothed, with what the strands are traced over it by: each vertex's normal and its shortest path over it to the crown.
 type surface struct {
 	pos, nrm []V3
 	tris     [][3]int
 	adj      [][]int
-	// dist is each vertex's distance over the surface from the crown, flow the unit direction the hair runs away from it.
+	// dist is each vertex's distance over the surface from the crown.
 	dist []float64
-	flow []V3
 	// prev is each vertex's neighbour on its shortest path to the crown, -1 at the start of one.
 	prev []int
 	// triGrid and vertGrid find the triangles and vertices near a point.
@@ -153,7 +152,7 @@ func cleanHair(pos []V3, cols []RGB, tris [][3]int, chin, floor float64, axis V3
 	return out
 }
 
-// newSurface welds and cleans the generated hair and reads its flow: the geodesic distance from the crown, a point at the top of the head, and the direction the locks run, along the surface's grooves where it has them and away from the crown where it is smooth.
+// newSurface welds, cleans and smooths the generated hair and finds each point's shortest path over it to the crown, a point at the top of the head.
 func newSurface(mh *MeshHair, crown V3, chin, floor float64) *surface {
 	pos, cols, tris := weldMesh(mh.Tris, mh.Colors)
 	tris = cleanHair(pos, cols, tris, chin, floor, crown)
@@ -205,6 +204,34 @@ func newSurface(mh *MeshHair, crown V3, chin, floor float64) *surface {
 		}
 		s.pos = next
 	}
+	// The open edges, ragged along the generated triangles, are smoothed along themselves into clean curves.
+	edges := map[[2]int]int{}
+	for _, t := range s.tris {
+		for k := range 3 {
+			a, b := t[k], t[(k+1)%3]
+			edges[[2]int{min(a, b), max(a, b)}]++
+		}
+	}
+	rim := make([][]int, n)
+	for e, c := range edges {
+		if c == 1 {
+			rim[e[0]] = append(rim[e[0]], e[1])
+			rim[e[1]] = append(rim[e[1]], e[0])
+		}
+	}
+	for v := range rim {
+		slices.Sort(rim[v])
+	}
+	for range 12 {
+		next := slices.Clone(s.pos)
+		for v := range n {
+			if len(rim[v]) != 2 {
+				continue
+			}
+			next[v] = scale(add(add(scale(s.pos[v], 2), s.pos[rim[v][0]]), s.pos[rim[v][1]]), 0.25)
+		}
+		s.pos = next
+	}
 	s.nrm = make([]V3, n)
 	for _, t := range s.tris {
 		fn := cross(sub(s.pos[t[1]], s.pos[t[0]]), sub(s.pos[t[2]], s.pos[t[0]]))
@@ -237,7 +264,6 @@ func newSurface(mh *MeshHair, crown V3, chin, floor float64) *surface {
 		s.vertGrid[c] = append(s.vertGrid[c], int32(v))
 	}
 	s.geodesic(crown)
-	s.readFlow()
 	return s
 }
 
@@ -326,104 +352,6 @@ func (s *surface) geodesic(crown V3) {
 	}
 }
 
-// flowRadius is how far round a vertex the surface's grooves are read.
-const flowRadius = 0.012
-
-// readFlow sets flow: at each vertex the direction down the locks, along the surface's grooves, which run where its normal turns least, wherever the grooves are plain, and down the distance from the crown where the surface is smooth; then smoothed over the neighbours.
-func (s *surface) readFlow() {
-	n := len(s.pos)
-	grad := make([]V3, n)
-	for v := range n {
-		var g V3
-		for _, w := range s.adj[v] {
-			e := sub(s.pos[w], s.pos[v])
-			l2 := dot(e, e)
-			if l2 < 1e-14 {
-				continue
-			}
-			g = add(g, scale(e, (s.dist[w]-s.dist[v])/l2))
-		}
-		g = sub(g, scale(s.nrm[v], dot(g, s.nrm[v])))
-		if length(g) < 1e-9 {
-			g = sub(V3{0, -1, 0}, scale(s.nrm[v], -s.nrm[v][1]))
-		}
-		grad[v] = norm(g)
-	}
-	s.flow = make([]V3, n)
-	for v := range n {
-		nv := s.nrm[v]
-		// The normals' spread round v: the direction they turn most is across the grooves.
-		var mean V3
-		var ns []V3
-		s.near(s.pos[v], flowRadius, func(w int) {
-			if dot(s.nrm[w], nv) > 0.2 {
-				ns = append(ns, s.nrm[w])
-				mean = add(mean, s.nrm[w])
-			}
-		})
-		dir := grad[v]
-		if len(ns) >= 6 {
-			mean = scale(mean, 1/float64(len(ns)))
-			var c [3][3]float64
-			for _, m := range ns {
-				d := sub(m, mean)
-				for a := range 3 {
-					for b := range 3 {
-						c[a][b] += d[a] * d[b]
-					}
-				}
-			}
-			// The covariance's spread within the tangent plane, as a 2x2 in a tangent basis.
-			t1 := norm(cross(nv, V3{0, 0, 1}))
-			if length(cross(nv, V3{0, 0, 1})) < 0.3 {
-				t1 = norm(cross(nv, V3{1, 0, 0}))
-			}
-			t2 := cross(nv, t1)
-			q := func(a, b V3) float64 {
-				sum := 0.0
-				for i := range 3 {
-					for j := range 3 {
-						sum += a[i] * c[i][j] * b[j]
-					}
-				}
-				return sum
-			}
-			a, b, d := q(t1, t1), q(t1, t2), q(t2, t2)
-			tr, det := a+d, a*d-b*b
-			disc := math.Sqrt(max(tr*tr/4-det, 0))
-			l1, l2 := tr/2+disc, tr/2-disc
-			aniso := (l1 - l2) / max(l1+l2, 1e-12)
-			// The eigenvector of the larger spread, across the grooves; the grooves run square to it.
-			ang := 0.5 * math.Atan2(2*b, a-d)
-			across := add(scale(t1, math.Cos(ang)), scale(t2, math.Sin(ang)))
-			along := norm(cross(nv, across))
-			if dot(along, grad[v]) < 0 {
-				along = scale(along, -1)
-			}
-			// Grooves plain enough lead; they never turn the hair back toward the crown.
-			w := smoothstep(0.25, 0.7, aniso) * smoothstep(0, 0.3, dot(along, grad[v]))
-			dir = norm(add(scale(along, w), scale(grad[v], 1-w)))
-		}
-		s.flow[v] = dir
-	}
-	for range 4 {
-		next := make([]V3, n)
-		for v := range n {
-			sum := s.flow[v]
-			for _, w := range s.adj[v] {
-				sum = add(sum, s.flow[w])
-			}
-			sum = sub(sum, scale(s.nrm[v], dot(sum, s.nrm[v])))
-			if length(sum) < 1e-9 {
-				next[v] = s.flow[v]
-				continue
-			}
-			next[v] = norm(sum)
-		}
-		s.flow = next
-	}
-}
-
 // closestOnTri is the point of triangle a, b, c nearest p and its barycentric weights.
 func closestOnTri(p, a, b, c V3) (V3, [3]float64) {
 	ab, ac, ap := sub(b, a), sub(c, a), sub(p, a)
@@ -463,13 +391,13 @@ func closestOnTri(p, a, b, c V3) (V3, [3]float64) {
 
 // surfPoint is a point on the surface with what is read there.
 type surfPoint struct {
-	p, n, flow V3
-	dist       float64
-	gap        float64 // how far the point asked for lies from it
-	ok         bool
+	p, n V3
+	dist float64
+	gap  float64 // how far the point asked for lies from it
+	ok   bool
 }
 
-// closest is the surface's point nearest p within r, and the normal, flow and distance from the crown there; facing, when not zero, passes over triangles whose normal turns more than a right angle from it.
+// closest is the surface's point nearest p within r, and the normal and distance from the crown there; facing, when not zero, passes over triangles whose normal turns more than a right angle from it.
 func (s *surface) closest(p V3, r float64, facing V3) surfPoint {
 	best := surfPoint{gap: math.Inf(1)}
 	lo, hi := cellOf(sub(p, V3{r, r, r})), cellOf(add(p, V3{r, r, r}))
@@ -488,18 +416,17 @@ func (s *surface) closest(p V3, r float64, facing V3) surfPoint {
 					if d >= best.gap || d > r {
 						continue
 					}
-					var nn, fl V3
+					var nn V3
 					dist := 0.0
 					for a, v := range t {
 						nn = add(nn, scale(s.nrm[v], bw[a]))
-						fl = add(fl, scale(s.flow[v], bw[a]))
 						dist += bw[a] * s.dist[v]
 					}
 					nn = norm(nn)
 					if facing != (V3{}) && dot(nn, facing) < 0 {
 						continue
 					}
-					best = surfPoint{p: q, n: nn, flow: norm(fl), dist: dist, gap: d, ok: true}
+					best = surfPoint{p: q, n: nn, dist: dist, gap: d, ok: true}
 				}
 			}
 		}

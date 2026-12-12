@@ -74,12 +74,16 @@ type CharacterBody struct {
 // BodyTemplates are the bodies parts.body.template names.
 var BodyTemplates = []string{"anime-female"}
 
-// CharacterHair is one kind of hair clump built from the front and back views in place of the generated model's hair: the clumps of a kind are read from the views.
+// CharacterHair is one kind of hair clump built in place of the generated model's hair: the clumps of a kind are read from the views, or, with From mesh, rebuilt from the model's own hair.
 type CharacterHair struct {
 	Kind   string `yaml:"kind"`
 	Clumps string `yaml:"clumps"`
 	Wave   string `yaml:"wave"`
+	From   string `yaml:"from"`
 }
+
+// HairSources are what parts.hair builds the clumps from: the views' outline, or the generated model's own hair, cleaned and rebuilt as clumps along its locks.
+var HairSources = []string{"views", "mesh"}
 
 // HairKinds are the hair clump kinds parts.hair lists: the ahoge over the crown, the fringe over the brow, the side locks beside the face and the back layers.
 var HairKinds = []string{"ahoge", "fringe", "side", "back"}
@@ -435,6 +439,18 @@ func parseHair(c *Character, bad func(field, fix, format string, args ...any)) {
 	for i := range hs {
 		h := &hs[i]
 		field := fmt.Sprintf("parts.hair[%d]", i)
+		if h.From == "" {
+			h.From = HairSources[0]
+		}
+		if !slices.Contains(HairSources, h.From) {
+			bad(field+".from", "use "+strings.Join(HairSources, " or "), "hair source %q is not one of %s", h.From, strings.Join(HairSources, ", "))
+		} else if h.From != hs[0].From && hs[0].From != "" {
+			bad(field+".from", "build all the hair from one source", "parts.hair[0] is built from %s and %s from %s", hs[0].From, field, h.From)
+		}
+		// Rebuilt from the model's hair, an entry without a kind keeps every kind.
+		if h.Kind == "" && h.From == "mesh" {
+			continue
+		}
 		if !slices.Contains(HairKinds, h.Kind) {
 			bad(field+".kind", "use "+strings.Join(HairKinds, ", "), "hair kind %q is not one of %s", h.Kind, strings.Join(HairKinds, ", "))
 		} else if seen[h.Kind] {
@@ -467,13 +483,24 @@ func parseHair(c *Character, bad func(field, fix, format string, args ...any)) {
 	}
 }
 
-// HairKindsOf are the kinds parts.hair lists, in its order.
+// HairKindsOf are the kinds parts.hair lists, in its order, or nil for every kind when an entry names none.
 func (c *Character) HairKindsOf() []string {
 	var out []string
 	for _, h := range c.Parts.Hair {
+		if h.Kind == "" {
+			return nil
+		}
 		out = append(out, h.Kind)
 	}
 	return out
+}
+
+// HairFrom is what parts.hair builds the clumps from, one of HairSources.
+func (c *Character) HairFrom() string {
+	if len(c.Parts.Hair) == 0 || c.Parts.Hair[0].From == "" {
+		return HairSources[0]
+	}
+	return c.Parts.Hair[0].From
 }
 
 // parseOutfit checks the outfit's pieces: known, each once, on the template body.
@@ -615,7 +642,8 @@ var characterFormat = sync.OnceValues(func() (*formspec.Format, error) {
 			"CharacterParts.outfit":     {Type: formspec.List(formspec.Enum(OutfitPieces...)), Doc: "experimental: build these garments over the template body from a piece library, fitted to the front and back views, in place of the model's clothing; generated keeps the model's clothing no piece covers"},
 			"CharacterParts.face":       {Doc: "build the face from a head template and the front view's eyes, brows and mouth, with eye and jaw bones and every VRM expression, in place of the model's face"},
 			"CharacterParts.hair":       {Doc: "build the hair from the front and back views as anime clumps on the face parts' head, one per tip the views show, with a cel hair material and a spring chain down each clump, in place of the model's hair; needs parts.face and source.views.back"},
-			"CharacterHair.kind":        {Enum: HairKinds, Doc: "the ahoge, the fringe, the side locks or the back layers"},
+			"CharacterHair.kind":        {Enum: HairKinds, Doc: "the ahoge, the fringe, the side locks or the back layers; with from: mesh, leave it out to keep every kind"},
+			"CharacterHair.from":        {Default: "views", Enum: HairSources, Doc: "views reads the clumps off the views' outline; mesh rebuilds the model's own hair as clean cel hair, its locks swept as clumps"},
 			"CharacterHair.clumps":      {Default: FaceAuto, Enum: []string{FaceAuto}, Doc: "one clump per tip the views show"},
 			"CharacterHair.wave":        {Default: FaceAuto, Enum: []string{FaceAuto}, Doc: "a gentle wave down each clump, sized to the head"},
 			"CharacterFace.eyes":        {Default: FaceAuto, Enum: []string{FaceAuto}, Doc: "read from the front view"},

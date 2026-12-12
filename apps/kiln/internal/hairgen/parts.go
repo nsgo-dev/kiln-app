@@ -227,6 +227,12 @@ func buildPin(h *Hair, sp Spec, headM float64) (Mesh, int, bool) {
 				test(Tri{cm.Pos[t[0]], cm.Pos[t[1]], cm.Pos[t[2]]})
 			}
 		}
+		// Over rebuilt hair the cap is the hair's lit surface between the strands.
+		if h.shell == nil {
+			for _, t := range h.Cap.Tris {
+				test(Tri{h.Cap.Pos[t[0]], h.Cap.Pos[t[1]], h.Cap.Pos[t[2]]})
+			}
+		}
 		for _, t := range sp.Scalp {
 			test(t)
 		}

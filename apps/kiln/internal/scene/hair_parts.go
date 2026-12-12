@@ -153,8 +153,7 @@ func addHairParts(b *scenemodel.Built, front, back image.Image, face *FacePartsR
 	}
 	for k, dp := range m.parts {
 		p := &dp.d.Parts[dp.pi]
-		// Hair rebuilt from the model's own replaces its hair part alone.
-		if fromMesh || k == hairIdx || strings.HasPrefix(p.Material.Name, facePartsName) || dp.d.Node != nil && isFacePartsName(dp.d.Node.Name) {
+		if k == hairIdx || strings.HasPrefix(p.Material.Name, facePartsName) || dp.d.Node != nil && isFacePartsName(dp.d.Node.Name) {
 			continue
 		}
 		neck := ownBody && dp.d.Node != nil && dp.d.Node.Name != bodyName
@@ -171,7 +170,8 @@ func addHairParts(b *scenemodel.Built, front, back image.Image, face *FacePartsR
 	spec.Body = spec.Body[:0]
 	for k, dp := range m.parts {
 		p := &dp.d.Parts[dp.pi]
-		if k == hairIdx || strings.HasPrefix(p.Material.Name, facePartsName) {
+		// Against the model's own hair the face's eyes and brows hide what lies behind them too.
+		if k == hairIdx || !fromMesh && strings.HasPrefix(p.Material.Name, facePartsName) {
 			continue
 		}
 		spec.Body = append(spec.Body, worldTris(p, m.world[k])...)
@@ -384,7 +384,11 @@ func addHairDrawable(b *scenemodel.Built, sk *scenemodel.Skin, head int, hair *h
 					ps.Weights = append(ps.Weights, math3d.Vec4{X: float32(bw[0]), Y: float32(bw[1])})
 					if pc.mask {
 						// The outline thins toward the clumps' ends.
-						colors = append(colors, math3d.Vec4{X: 1, Y: 1, Z: 1, W: float32(1 - (1-toonHairTipOutline)*smoothstep(0.35, 0.9, hm.UV[v][1]))})
+						tip := smoothstep(0.35, 0.9, hm.UV[v][1])
+						if len(hm.Tip) == len(hm.Pos) {
+							tip = smoothstep(0.6, 1, hm.Tip[v])
+						}
+						colors = append(colors, math3d.Vec4{X: 1, Y: 1, Z: 1, W: float32(1 - (1-toonHairTipOutline)*tip)})
 					}
 				}
 				mesh.Indices = append(mesh.Indices, uint32(at[t[0]]), uint32(at[t[1]]), uint32(at[t[2]]))

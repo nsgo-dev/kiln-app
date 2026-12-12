@@ -138,6 +138,9 @@ func (p *characterRun) expressionsStep() (characterStep, error) {
 		if len(p.c.Parts.Hair) > 0 {
 			back := gen.ViewPath(p.viewsDir, "back")
 			parts = append(parts, "-hair-parts", back, "-hair-kinds", strings.Join(p.c.HairKindsOf(), ","))
+			if from := p.c.HairFrom(); from != gen.HairSources[0] {
+				parts = append(parts, "-hair-from", from)
+			}
 			inputs = append(inputs, back)
 		}
 	}

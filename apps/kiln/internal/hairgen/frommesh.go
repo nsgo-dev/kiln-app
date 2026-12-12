@@ -14,26 +14,30 @@ const (
 	meshRing = 0.075
 	// meshMaxW and meshMinW bound a strand's width, meshMaxT its thickness.
 	meshMaxW = 0.2
-	meshMinW = 0.07
-	meshMaxT = 0.11
-	// meshRoot is how near the crown, over the surface, a strand ends: the cap covers it from there up.
+	meshMinW = 0.06
+	// meshWiden widens each strand past the hair it covers, so neighbours overlap and close the gaps between them.
+	meshWiden = 1.25
+	meshMaxT  = 0.11
+	// meshRoot is how near the crown, over the surface, a strand ends: the body covers it from there up.
 	meshRoot = 0.1
-	// meshCapInset is how far under the generated hair the cap lies, meshCapTrim how far short of its open edges it stops.
-	meshCapInset = 0.014
-	meshCapTrim  = 0.04
+	// meshCapInset is how far under the generated hair the cap lies, and meshCapEdgeSink how much deeper still at its open edges, easing in over meshCapTrim.
+	meshCapInset    = 0.001
+	meshCapEdgeSink = 0.015
+	meshCapTrim     = 0.08
 	// meshLift is the most a strand stands proud of the generated surface: strands traced later, which end higher, lie over those before.
 	meshLift = 0.018
 	// meshTipR is how far round a lock's end reaches no farther from the crown, and meshTipLen how far from the root at least it lies.
 	meshTipR   = 0.1
 	meshTipLen = 0.25
-	// meshFillLen is how far from the root at least a strand filling a bare stretch starts.
-	meshFillLen = 0.15
 )
+
+// meshFloorMargin is how far under the views' lowest hair the generated hair is kept.
+const meshFloorMargin = 0.02
 
 // meshMaxStrands bounds how many strands FromMesh sweeps.
 const meshMaxStrands = 100
 
-// FromMesh rebuilds the generated model's hair, sp.Mesh, as clean anime clumps that keep its design: it drops what of it is not hair, traces strands over it from each lock's end up its flow to the crown, and sweeps a lens clump down each as wide and thick as the hair it covers, over a cap laid just under the generated hair's surface round the head. It hangs spring chains and fits colliders as Build does, and paints the clumps from the views' colours.
+// FromMesh rebuilds the generated model's hair, sp.Mesh, as clean cel hair that keeps its design: it drops what of it is not hair (the skin and hairpin colours spilt onto it, islands, what hangs below the views' hair or down the throat) and smooths its facets and ragged edges into the hair's body, then traces a strand from each lock's end up its shortest path over the surface to the crown and sweeps a lens clump down it as wide and thick as the lock, standing just proud of the body. It hangs spring chains down the clumps, weights the body to the clump nearest each point, fits colliders as Build does, and paints everything from the views' colours.
 func FromMesh(sp Spec) (*Hair, error) {
 	if sp.Mesh == nil || len(sp.Mesh.Tris) == 0 {
 		return nil, errors.New("hairgen: no generated hair to rebuild")
@@ -73,13 +77,13 @@ func FromMesh(sp Spec) (*Hair, error) {
 	body := newCylMap(ax, az, min(ylo, sp.Chin)-0.02, max(yhi, ytop)+0.02, 0.002)
 	h.scalp, h.chin = scalp, sp.Chin
 	crown := V3{ax, ytop + 0.01, az}
-	s := newSurface(sp.Mesh, crown, sp.Chin, h.hairFloor(sp)-0.02)
+	s := newSurface(sp.Mesh, crown, sp.Chin, h.hairFloor(sp)-meshFloorMargin)
 	if len(s.tris) == 0 {
 		return nil, errors.New("hairgen: the generated hair has nothing left once cleaned")
 	}
 	scalpIdx := newTriIndex(sp.Scalp)
 	eyeY := sp.eyeY(fv.top, vs.headPx)
-	strands := s.traceStrands(headM, scalpIdx, crown)
+	strands := s.traceStrands(headM, scalpIdx)
 	h.Clumps = make([]Clump, 0, len(strands))
 	onScalp := func(p V3) bool {
 		th, y, r := scalp.polar(p)
@@ -225,8 +229,8 @@ type meshStrand struct {
 	order       float64
 }
 
-// traceStrands covers the surface with strands: from the farthest point from the crown not yet covered, the end of a lock, one is traced up the flow to the crown and measured, and the surface it covers is marked, until all of it is covered or meshMaxStrands are traced.
-func (s *surface) traceStrands(headM float64, scalp *triIndex, crown V3) []meshStrand {
+// traceStrands traces a strand from each lock's end, a point farther from the crown than the surface round it, up to the crown and measures it, the farthest first; an end within a strand already traced, as the far face of its lock is, gets none.
+func (s *surface) traceStrands(headM float64, scalp *triIndex) []meshStrand {
 	order := make([]int, len(s.pos))
 	for i := range order {
 		order[i] = i
@@ -256,18 +260,8 @@ func (s *surface) traceStrands(headM float64, scalp *triIndex, crown V3) []meshS
 		})
 	}
 	var out []meshStrand
-	// The locks' ends first; then, where they leave the outer surface bare, the farthest point from the crown left.
-	seeds := slices.Clone(order)
-	for _, v := range order {
-		if !tip[v] && dot(s.nrm[v], norm(V3{s.pos[v][0] - crown[0], 0, s.pos[v][2] - crown[2]})) > 0.3 {
-			seeds = append(seeds, v)
-		}
-	}
-	for si, seed := range seeds {
-		if si < len(order) && !tip[seed] {
-			continue
-		}
-		if si >= len(order) && s.dist[seed] < root+meshFillLen*headM {
+	for _, seed := range order {
+		if !tip[seed] {
 			continue
 		}
 		if len(out) >= meshMaxStrands {
@@ -277,7 +271,7 @@ func (s *surface) traceStrands(headM float64, scalp *triIndex, crown V3) []meshS
 			continue
 		}
 		path := s.trace(seed, headM)
-		if len(path) < 2 || pathLen(path) < 0.08*headM {
+		if len(path) < 2 || pathLen(path) < 0.2*headM {
 			s.near(s.pos[seed], 0.03*headM, func(v int) { covered[v] = true })
 			continue
 		}
@@ -289,7 +283,7 @@ func (s *surface) traceStrands(headM float64, scalp *triIndex, crown V3) []meshS
 		// What the strand covers: the surface within its half-width of its middle, and through its thickness.
 		for i := range path {
 			k := min(int(float64(i)/float64(len(path)-1)*float64(len(st.p)-1)+0.5), len(st.p)-1)
-			r := max(0.5*st.w[k], 0.7*st.t[k])
+			r := max(0.6*st.w[k], 0.7*st.t[k], 0.08*headM)
 			s.near(add(path[i], scale(st.side[k], st.shift[k])), r, func(v int) { covered[v] = true })
 		}
 		covered[seed] = true
@@ -401,7 +395,7 @@ func (s *surface) measure(path []V3, headM float64, scalp *triIndex) (meshStrand
 				ext[k] = d
 			}
 		}
-		w := max(ext[0]+ext[1], wMin)
+		w := max(meshWiden*(ext[0]+ext[1]), wMin)
 		shift := (ext[1] - ext[0]) / 2
 		if ext[0]+ext[1] < wMin {
 			shift = 0
@@ -449,10 +443,15 @@ func (st meshStrand) sweep(headM, lift float64) Clump {
 		c := add(add(st.p[i], scale(st.side[i], st.shift[i])), scale(st.n[i], up-0.5*t))
 		rings[i] = ring{p: c, side: st.side[i], out: st.n[i], w: w, bulge: 0.5 * t, inner: 0.42 * t, v0: st.root / vScale}
 	}
-	return sweepRibbon(KindSide, rings)
+	c := sweepRibbon(KindSide, rings)
+	c.Mesh.Tip = make([]float64, len(c.Mesh.Pos))
+	for v, uv := range c.Mesh.UV {
+		c.Mesh.Tip[v] = min(max((uv[1]*vScale-st.root)/max(L, 1e-9), 0), 1)
+	}
+	return c
 }
 
-// cap is the layer under the strands: the generated hair's smoothed surface, sunk meshCapInset under it and never into the scalp, short of its ragged open edges, in the hair's under colour, so it shows only between the strands.
+// cap is the hair's body under the strands: the generated hair's smoothed surface, sunk meshCapInset under it and never into the scalp, deeper toward its open edges so they tuck under, in the hair's lit colour.
 func (s *surface) cap(scalp *cylMap, headM float64) Mesh {
 	n := len(s.pos)
 	pos := s.pos
@@ -499,16 +498,14 @@ func (s *surface) cap(scalp *cylMap, headM float64) Mesh {
 	var m Mesh
 	at := make([]int, n)
 	for v := range at {
-		at[v] = -1
-		if fromEdge[v] < meshCapTrim*headM {
-			continue
-		}
-		p := sub(pos[v], scale(norm(nrm[v]), meshCapInset*headM))
+		// Toward its open edges the cap sinks deeper, under the strands' edges, rather than ending in a ragged step.
+		inset := meshCapInset*headM + meshCapEdgeSink*headM*(1-smoothstep(0, meshCapTrim*headM, fromEdge[v]))
+		p := sub(pos[v], scale(norm(nrm[v]), inset))
 		th, y, r := scalp.polar(p)
 		if sv, ok := scalp.at(th, y); ok && r < sv+0.002 {
 			p = scalp.point(th, y, sv+0.002)
 		}
-		at[v] = m.vertex(p, [2]float64{0.75, s.dist[v] / vScale})
+		at[v] = m.vertex(p, [2]float64{0.25, s.dist[v] / vScale})
 	}
 	for _, t := range s.tris {
 		a, b, c := at[t[0]], at[t[1]], at[t[2]]
@@ -521,5 +518,10 @@ func (s *surface) cap(scalp *cylMap, headM float64) Mesh {
 		p := m.Pos[v]
 		return norm(V3{p[0] - scalp.ax, 0, p[2] - scalp.az})
 	})
+	// The body's outline stays thin under the strands'.
+	m.Tip = make([]float64, len(m.Pos))
+	for v := range m.Tip {
+		m.Tip[v] = 1
+	}
 	return m
 }

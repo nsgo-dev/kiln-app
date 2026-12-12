@@ -304,7 +304,13 @@ func (h *Hair) HidesOnNeck(p V3) bool {
 func (h *Hair) Hides(p V3) bool {
 	s := h.shell
 	if s == nil {
-		return false
+		// Over hair FromMesh rebuilt: what of the model stands outside the scalp above the chin, its ears and the skin its hair hid.
+		th, y, r := h.scalp.polar(p)
+		if y < h.chin {
+			return false
+		}
+		v, ok := h.scalp.at(th, y)
+		return ok && v > 0 && r > v+0.002
 	}
 	th, y, r := s.polar(p)
 	if y > s.y(s.top)+0.02 {

@@ -31,6 +31,8 @@ type Mesh struct {
 	Tris     [][3]int
 	Bones    [][2]int
 	Weights  [][2]float64
+	// Tip, when set, is how far toward its clump's tip each vertex lies, 0 at the root and 1 at the tip, which thins the outline; unset, the outline thins by V from the crown.
+	Tip []float64
 }
 
 func (m *Mesh) vertex(p V3, uv [2]float64) int {
