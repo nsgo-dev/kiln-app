@@ -314,6 +314,22 @@ func TestClothCrossings(t *testing.T) {
 	}
 }
 
+func TestSeparateClothTriangles(t *testing.T) {
+	a := scene.WorldMesh{Verts: [][3]float64{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, Tris: [][3]int32{{0, 0, 1}, {0, 1, 2}}}
+	b := scene.WorldMesh{Verts: [][3]float64{{.25, .25, -1}, {.25, .25, 1}, {.5, .25, 0}}, Tris: [][3]int32{{0, 1, 2}}}
+	mesh := toPolyMesh(a)
+	count, hits := mesh.CrossingsWith(toPolyMesh(b))
+	if count != 1 || len(hits) != 1 || hits[0].Faces != [2]int{1, 0} || hits[0].Point.Z != 0 {
+		t.Fatalf("lost face indices: %+v", hits)
+	}
+	b.Verts[0][2] = 0
+	for _, other := range []scene.WorldMesh{a, b} {
+		if n, _ := mesh.CrossingsWith(toPolyMesh(other)); n != 0 {
+			t.Fatal("mere contact counted as crossing")
+		}
+	}
+}
+
 func TestClothCrossingIndices(t *testing.T) {
 	// Face zero is collapsed. Twenty parallel vertical triangles pierce face one in reverse spatial order.
 	sheet := scene.WorldMesh{Verts: [][3]float64{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, Tris: [][3]int32{{0, 0, 1}, {0, 1, 2}}}
@@ -375,6 +391,7 @@ tracks:
   - property: x
     keys: [{time: 0, value: 0}, {time: 1, value: 0.1}]
 `)
+	var paired []animClothIntersect
 	check := func(src, fps string) []animClothIntersect {
 		t.Helper()
 		path := writeTestFile(t, filepath.Join(dir, "fold.scene.yaml"), src)
@@ -386,6 +403,19 @@ tracks:
 		decodeOne(t, out, &doc)
 		if doc.AnimContacts == nil {
 			t.Fatal("missing contact sweep")
+		}
+		paired = doc.AnimContacts.ClothPairIntersections
+		pairWarnings := 0
+		for _, d := range doc.Diagnostics {
+			if d.Code == diag.CodeClothIntersect {
+				pairWarnings++
+				if d.Object != "flag" || d.Severity != diag.Warning {
+					t.Fatalf("paired warning: %+v", d)
+				}
+			}
+		}
+		if pairWarnings != len(paired) {
+			t.Fatalf("got %d warnings for %+v", pairWarnings, paired)
 		}
 		hits := doc.AnimContacts.ClothIntersections
 		warnings := 0
@@ -424,9 +454,28 @@ tracks:
 	banner = strings.Replace(banner, "cols: 8", "rate: 47.5\n            cols: 8", 1)
 	for _, fps := range []string{"1", "24", "120"} {
 		both := check(sheet+banner, fps)
-		if len(both) != 2 || both[0].Object != "flag" || both[1].Object != "banner" || both[0].MaxTime != slow[0].MaxTime || both[0].MaxPairs != slow[0].MaxPairs || both[1].MaxTime <= 0 {
+		if len(paired) != 0 || len(both) != 2 || both[0].Object != "flag" || both[1].Object != "banner" || both[0].MaxTime != slow[0].MaxTime || both[0].MaxPairs != slow[0].MaxPairs || both[1].MaxTime <= 0 {
 			t.Fatalf("interleaved rates at %s fps: %+v", fps, both)
 		}
+	}
+	// A horizontal sheet falls through the upper edge of the vertical one between output frames.
+	vertical := strings.Replace(sheet, "-1.56", "1.56", 1)
+	horizontal := strings.NewReplacer("x: 3", "x: 0.04\n        posZ: -0.31", `"y": 2`, `"y": 2.91`, "rotX: -1.56", "rotX: 0").Replace(banner)
+	var first animClothIntersect
+	for _, fps := range []string{"1", "24", "120"} {
+		check(vertical+horizontal, fps)
+		if len(paired) != 1 || paired[0].Object != "flag" || paired[0].Other != "banner" || paired[0].MaxTime <= 0 || paired[0].MaxTime >= 1 || len(paired[0].PeakCrossings) != 16 {
+			t.Fatalf("missing sheet crossing at %s fps: %+v", fps, paired)
+		}
+		if fps == "1" {
+			first = paired[0]
+		} else if first.MaxTime != paired[0].MaxTime || first.MaxPairs != paired[0].MaxPairs || !slices.Equal(first.PeakCrossings, paired[0].PeakCrossings) {
+			t.Fatalf("sheet peak changed at %s fps", fps)
+		}
+	}
+	check(vertical+strings.Replace(horizontal, "2.91", "1.39", 1), "1")
+	if len(paired) != 1 || paired[0].MaxTime != 0 || paired[0].MaxFrame != 1 {
+		t.Fatalf("missing initial crossing: %+v", paired)
 	}
 	// A diameter of one grid spacing keeps the two sides of this fold apart.
 	protected := strings.Replace(sheet, "disableBending: true", "disableBending: true\n            selfContact: true\n            particleRadius: 0.0625", 1)
