@@ -137,7 +137,8 @@ type GraphReport struct {
 	Duration float64 `json:"duration"`
 	Frames   int     `json:"frames"`
 	// States lists, for each machine layer, the states it played in order.
-	States map[string][]string `json:"states,omitempty"`
+	States map[string][]string  `json:"states,omitempty"`
+	Events []scene.GLBClipEvent `json:"events,omitempty"`
 }
 
 // GraphClip plays g, bound to doc, from its first pose for o.Duration seconds, updating it every 1/o.FPS seconds with the o.Set values (a ramp at its value for each frame time, a trigger fired on the first frame at or after its time), and returns the poses as a LINEAR glTF animation on doc's nodes: what the game would see with those inputs, so a cutscene's gltfClip previews a state, a blend-space sample or a sweep across one. Modifiers, which need the game's targets and rays, are not applied.
@@ -225,6 +226,8 @@ func GraphClip(doc *gltf.Document, g *anim3d.Graph, o GraphOptions) (scene.GLBNo
 		}
 	}
 	var c sampledClip
+	// Discard notifications queued before this recording began.
+	g.DrainEvents()
 	prev := 0.0
 	for i, t := range times {
 		apply(t)
@@ -233,6 +236,11 @@ func GraphClip(doc *gltf.Document, g *anim3d.Graph, o GraphOptions) (scene.GLBNo
 			pose = g.Update(0)
 		} else {
 			pose = g.Update(time.Duration(math.Round((t - prev) * float64(time.Second))))
+		}
+		// A source timestamp repeats on each loop and has no unique mapping through a blend. Record the frame that received the event.
+		for _, fired := range g.DrainEvents() {
+			e := fired.Event
+			rep.Events = append(rep.Events, scene.GLBClipEvent{Time: float32(t), Name: e.Name, Payload: e.Payload, Data: e.Data})
 		}
 		prev = t
 		note()
@@ -247,5 +255,7 @@ func GraphClip(doc *gltf.Document, g *anim3d.Graph, o GraphOptions) (scene.GLBNo
 		rep.States = nil
 	}
 	rep.Duration, rep.Frames = r6(times[len(times)-1]), len(times)
-	return rp.animation("", c), rep, nil
+	an := rp.animation("", c)
+	an.Events = rep.Events
+	return an, rep, nil
 }
