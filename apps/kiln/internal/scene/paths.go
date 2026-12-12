@@ -116,31 +116,36 @@ func pointerPath(v any, ptr string) string {
 
 // scalarAt returns the text of the scalar at path, a loaderr path such as "layers[0].objects[3].z", in the YAML document root, as the file spells it, so a finding can quote a value that parsing converted, such as a fraction an integer field truncated. It reports false when the path does not lead to a scalar.
 func scalarAt(root *yaml.Node, path string) (string, bool) {
-	if root == nil || len(root.Content) == 0 {
+	n := nodeAtPath(root, path)
+	if n == nil || n.Kind != yaml.ScalarNode {
 		return "", false
+	}
+	return n.Value, true
+}
+
+func nodeAtPath(root *yaml.Node, path string) *yaml.Node {
+	if root == nil || len(root.Content) == 0 {
+		return nil
 	}
 	n := root.Content[0]
 	for _, seg := range strings.Split(path, ".") {
 		key, rest, _ := strings.Cut(seg, "[")
 		if key != "" {
 			if n = mappingValue(n, key); n == nil {
-				return "", false
+				return nil
 			}
 		}
 		for rest != "" {
 			idx, after, ok := strings.Cut(rest, "]")
 			i, err := strconv.Atoi(idx)
 			if !ok || err != nil || n.Kind != yaml.SequenceNode || i < 0 || i >= len(n.Content) {
-				return "", false
+				return nil
 			}
 			n = n.Content[i]
 			rest = strings.TrimPrefix(after, "[")
 		}
 	}
-	if n.Kind != yaml.ScalarNode {
-		return "", false
-	}
-	return n.Value, true
+	return n
 }
 
 // mappingValue returns the value under key in the mapping n, or nil.
