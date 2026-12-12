@@ -416,6 +416,12 @@ func addOutfit(b *scenemodel.Built, host *scenemodel.Drawable, pieces []garment.
 						}
 					}
 					j, w = top4Joints(cw)
+				case garment.BindTransfer:
+					_, bw := surf.at(p)
+					if len(bw) == 0 {
+						bw = map[uint16]float64{hips: 1}
+					}
+					j, w = top4Joints(bw)
 				default:
 					_, bw := surf.at(p)
 					// The torso's clothing never follows the arms: near the armpits the body's weights would drag the blouse into the sleeves as they swing.

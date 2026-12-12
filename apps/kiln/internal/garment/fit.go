@@ -25,7 +25,7 @@ type Measures struct {
 	BowTail, BowSpan float64
 	// BootFlare is how far the boots' cuffs stand off the shaft at their lower edge and their top; zero takes the template's.
 	BootFlare [2]float64
-	// Brooch is the brooch's shell's radius; 0 takes the template's.
+	// Brooch is the brooch's shell's radius, at least the template's.
 	Brooch float64
 	// Buttons are the blouse's buttons' places on its front: their X off the middle and their heights.
 	Buttons [][2]float64

@@ -42,7 +42,7 @@ func TestBuildRejectsUnknownPiece(t *testing.T) {
 	}
 }
 
-// Rigid pieces ride one bone each: every part of the boots, bracelet, brooch and buttons binds wholly to a bone the skeleton has, but the boots' shafts, which blend from the lower leg into the foot at the ankle.
+// Rigid pieces ride one bone each: every part of the boots, bracelet, brooch and buttons binds wholly to a bone the skeleton has.
 func TestRigidPiecesBindOneBone(t *testing.T) {
 	spec := standardSpec(t, PieceBoots, PieceBracelet, PieceBrooch, PieceButtons)
 	pieces, err := Build(spec)
@@ -51,12 +51,6 @@ func TestRigidPiecesBindOneBone(t *testing.T) {
 	}
 	for _, p := range pieces {
 		for _, part := range p.Parts {
-			if strings.HasPrefix(part.Name, "BootShaft") {
-				if part.Mesh.Bind != BindBlend || !strings.HasSuffix(part.Mesh.Bone, "LowerLeg") || !strings.HasSuffix(part.Mesh.Parent, "Foot") {
-					t.Errorf("%s binds %v %s/%s, want a blend from the lower leg into the foot", part.Name, part.Mesh.Bind, part.Mesh.Bone, part.Mesh.Parent)
-				}
-				continue
-			}
 			if part.Mesh.Bind != BindBone {
 				t.Errorf("%s/%s binds %v, want one bone", p.Name, part.Name, part.Mesh.Bind)
 				continue

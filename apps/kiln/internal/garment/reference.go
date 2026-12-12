@@ -123,3 +123,56 @@ func sampleRing(v []float64, a float64) float64 {
 	t := x - float64(i)
 	return lerp(v[i%n], v[(i+1)%n], t)
 }
+
+// conformRings moves each point of the grid's closed rings out from its ring's centroid onto the reference's outermost surface along that line, by no more than out and in by no more than in, the moves smoothed over the neighbouring points and rings so the reference's facets and stray shards do not show: the ring keeps its clean layout and takes the reference's shape. Rings that are single points, such as a cap's pole, stay.
+func (f *fitter) conformRings(g *grid, in, out float64) {
+	rows := len(g.rows)
+	move := make([][]float64, rows)
+	have := make([][]float64, rows)
+	dirs := make([][]V3, rows)
+	for r, row := range g.rows {
+		move[r] = make([]float64, len(row))
+		have[r] = make([]float64, len(row))
+		dirs[r] = make([]V3, len(row))
+		var c V3
+		for _, p := range row {
+			c = add(c, scale(p, 1/float64(len(row))))
+		}
+		for k, p := range row {
+			v := sub(p, c)
+			l := length(v)
+			if l < 1e-4 {
+				continue
+			}
+			d := scale(v, 1/l)
+			dirs[r][k] = d
+			if t, ok := f.outerHit(c, d, l+out); ok && t > l-2*in {
+				move[r][k] = clamp(t-l, -in, out)
+				have[r][k] = 1
+			}
+		}
+	}
+	for r, row := range g.rows {
+		n := len(row)
+		for k := range row {
+			if dirs[r][k] == (V3{}) {
+				continue
+			}
+			sum, w := 0.0, 0.0
+			for dr := -1; dr <= 1; dr++ {
+				rr := r + dr
+				if rr < 0 || rr >= rows || len(move[rr]) != n {
+					continue
+				}
+				for dk := -2; dk <= 2; dk++ {
+					kk := ((k+dk)%n + n) % n
+					sum += move[rr][kk] * have[rr][kk]
+					w += have[rr][kk]
+				}
+			}
+			if w > 0 {
+				row[k] = add(row[k], scale(dirs[r][k], sum/w*math.Min(1, w/4)))
+			}
+		}
+	}
+}

@@ -175,7 +175,7 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 		var meas OutfitMeasures
 		var ref garment.Reference
 		if o.OutfitFit == OutfitFitMesh {
-			if r := newClothReference(parts); r != nil {
+			if r := newClothReference(parts, replaced); r != nil {
 				ref = r
 			}
 		}

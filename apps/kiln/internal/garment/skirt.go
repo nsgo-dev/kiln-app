@@ -107,7 +107,8 @@ func (s *tierShape) radius(a, y float64) float64 {
 	// The sheer keeps clear of what it covers, but less at the waist, where it must stay inside the sash.
 	gap := 0.003 + (tierGap+0.003)*smoothstep(0, 0.15, clamp(s.depth(a, y), 0, 1))
 	for _, o := range s.opaque {
-		if o.covers(a, y) {
+		// A little past the tier's hem too, where its hem's folds dip below it.
+		if d := o.depth(a, y); d >= 0 && d <= 1.2 {
 			r = math.Max(r, o.base(a, y)+o.amp(a, y)+o.frill(a, y)+gap)
 		}
 	}
@@ -235,6 +236,10 @@ func (f *fitter) skirt() []Part {
 		if s.t.Sheer {
 			// No outline: its hull's far side would show through the sheer as a grey veil.
 			mat.Alpha = 0.34
+			if fit != nil {
+				// Over the reference's fuller skirt the sheer reads as the concept's tinted organza, not a haze.
+				mat.Alpha = 0.48
+			}
 			mat.Outline = 0
 			mat.Texture = sheerBand(s.t.Color, f.m.White)
 			mat.Color = [3]float64{1, 1, 1}

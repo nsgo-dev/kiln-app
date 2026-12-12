@@ -41,7 +41,12 @@ const (
 	BindSkirt
 	// BindBlend shares each vertex between Mesh.Bone, by Mesh.Hang, and Mesh.Parent, by the rest.
 	BindBlend
+	// BindTransfer takes each vertex's weights from the body's surface nearest it, the arms' included: the shell moves as the skin under it does, so layered shells over one place move alike and never cross each other or the body.
+	BindTransfer
 )
+
+// transferred are the pieces a fit to a reference binds by BindTransfer: every piece lying on the body, so they follow the skin as the reference's clothing did, rather than riding rigid bones that cut through the skin and each other at the joints.
+var transferred = []string{PieceBlouse, PieceSailorCollar, PieceSash, PieceBoots, PieceButtons, PieceBrooch, PieceBow}
 
 // Material is a piece's surface: a flat sRGB colour, times Texture's texels when there is one, its alpha below 1 for a sheer cloth, and its outline as a share of the clothing's, none at zero.
 type Material struct {
@@ -143,6 +148,11 @@ func Build(spec Spec) ([]Piece, error) {
 			parts = f.brooch()
 		case PieceButtons:
 			parts = f.buttons()
+		}
+		if spec.Ref != nil && slices.Contains(transferred, name) {
+			for i := range parts {
+				parts[i].Mesh.Bind = BindTransfer
+			}
 		}
 		for i := range parts {
 			if err := parts[i].Mesh.check(); err != nil {
