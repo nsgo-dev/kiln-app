@@ -3,6 +3,7 @@ package hairgen
 import (
 	"image"
 	"math"
+	"slices"
 
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/media"
 )
@@ -90,6 +91,92 @@ func (h *Hair) Score(sp Spec) {
 			h.Report.BackIoU = round4(c.IoU)
 		}
 	}
+	if h.mesh != nil {
+		var built []Tri
+		for _, m := range h.meshes() {
+			for _, t := range m.Tris {
+				built = append(built, Tri{m.Pos[t[0]], m.Pos[t[1]], m.Pos[t[2]]})
+			}
+		}
+		occ := append(slices.Clone(sp.Scalp), sp.Body...)
+		h.Report.MeshFrontIoU = round4(orthoIoU(built, h.mesh.Tris, occ, false))
+		h.Report.MeshBackIoU = round4(orthoIoU(built, h.mesh.Tris, occ, true))
+	}
+}
+
+// orthoIoU is how much a and b overlap seen orthographically along Z from in front, or from behind, each past the occluders occ, on a grid of a millimetre and a half.
+func orthoIoU(a, b, occ []Tri, back bool) float64 {
+	const cell = 0.0015
+	x0, x1, y0, y1 := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+	for _, ts := range [][]Tri{a, b} {
+		for _, t := range ts {
+			for _, p := range t {
+				x0, x1, y0, y1 = min(x0, p[0]), max(x1, p[0]), min(y0, p[1]), max(y1, p[1])
+			}
+		}
+	}
+	if x1 <= x0 || y1 <= y0 {
+		return 0
+	}
+	w, hh := int((x1-x0)/cell)+2, int((y1-y0)/cell)+2
+	mask := func(hair []Tri) []bool {
+		depth := make([]float64, w*hh)
+		for i := range depth {
+			depth[i] = math.Inf(-1)
+		}
+		on := make([]bool, w*hh)
+		draw := func(t Tri, isHair bool) {
+			var xs, ys, zs [3]float64
+			for k, p := range t {
+				xs[k], ys[k], zs[k] = (p[0]-x0)/cell, (y1-p[1])/cell, p[2]
+				if back {
+					zs[k] = -p[2]
+				}
+			}
+			area := (xs[1]-xs[0])*(ys[2]-ys[0]) - (xs[2]-xs[0])*(ys[1]-ys[0])
+			if math.Abs(area) < 1e-12 {
+				return
+			}
+			i0, i1 := max(int(math.Floor(min(xs[0], xs[1], xs[2]))), 0), min(int(math.Ceil(max(xs[0], xs[1], xs[2]))), w-1)
+			j0, j1 := max(int(math.Floor(min(ys[0], ys[1], ys[2]))), 0), min(int(math.Ceil(max(ys[0], ys[1], ys[2]))), hh-1)
+			for j := j0; j <= j1; j++ {
+				for i := i0; i <= i1; i++ {
+					px, py := float64(i)+0.5, float64(j)+0.5
+					b1 := ((px-xs[0])*(ys[2]-ys[0]) - (xs[2]-xs[0])*(py-ys[0])) / area
+					b2 := ((xs[1]-xs[0])*(py-ys[0]) - (px-xs[0])*(ys[1]-ys[0])) / area
+					b0 := 1 - b1 - b2
+					if b0 < 0 || b1 < 0 || b2 < 0 {
+						continue
+					}
+					z := b0*zs[0] + b1*zs[1] + b2*zs[2]
+					if k := j*w + i; z > depth[k] {
+						depth[k], on[k] = z, isHair
+					}
+				}
+			}
+		}
+		for _, t := range occ {
+			draw(t, false)
+		}
+		for _, t := range hair {
+			draw(t, true)
+		}
+		return on
+	}
+	ma, mb := mask(a), mask(b)
+	inter, union := 0, 0
+	for i := range ma {
+		if ma[i] && mb[i] {
+			inter++
+		}
+		if ma[i] || mb[i] {
+			union++
+		}
+	}
+	if union == 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
 }
 
 // Overlays draw each view's hair over the hair Build made, as media.DrawSilhouetteOverlay shows them.

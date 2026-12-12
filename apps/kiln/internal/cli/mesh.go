@@ -183,6 +183,7 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 		faceBlush     bool
 		hairPartsPath string
 		hairKinds     string
+		hairFrom      string
 		toon          bool
 		toonFace      float64
 		toonRing      float64
@@ -227,6 +228,7 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 	fs.StringVar(&facePartsPath, "face-parts", "", "replace the face of a rigged character facing +Z with the parts design's, from the concept's front view `image`: a head template fitted to the model's head, under its hair, with eyes, lashes, brows and a mouth redrawn from the concept as meshes of their own on a crisp atlas, jaw and eye joints under the Head joint, and the -add-shapes sets moving those parts alone (vrm also adds neutral); needs -add-shapes and a .glb output")
 	fs.BoolVar(&faceBlush, "face-blush", true, "with -face-parts, paint the concept's blush on the face's skin")
 	fs.StringVar(&hairPartsPath, "hair-parts", "", "with -face-parts, replace the model's hair with the parts design's, from the concept's front view and this back view `image`: anime clumps swept over the face's head template, one per tip along the views' hair, over a darker cap, with a cel hair material, the hairpin the front view wears, and a spring chain Hair<n>_0 to _2 down each clump with colliders fitted to the head, neck and shoulders, written as the VRMC_springBone setup; needs a rig without hair chains (kiln rig -chains skirt)")
+	fs.StringVar(&hairFrom, "hair-from", "views", "with -hair-parts, what the clumps are built from: `views`, the front and back views' outline, or mesh, the model's own hair, rebuilt as clean clumps that follow its locks")
 	fs.StringVar(&hairKinds, "hair-kinds", "", "with -hair-parts, the clump `kinds` to build, comma-separated, of ahoge, fringe, side and back; all when empty")
 	fs.BoolVar(&toon, "toon", false, "before decimation, split a generated character's one material into face, skin, hair and cloth by its texture colours and the head found at the top of the model, each with a toon look of its own (warm skin shadows, cool hair and cloth shadows, outlines in the part's own hue) in the material's extras and as VRMC_materials_mtoon, which kiln render and import read; the look carries a shade ramp, a rim colour and, on the face and hair, an outline width mask in the vertex colours' alpha, thicker under the chin, thinner at hair tips and none on lashes; the parts draw a delit albedo (-toon-flat) without metal-roughness or normal maps, which the .glb leaves out; hair is opaque; needs a .glb output; the decimation and -lods treat the parts as one surface, so -target-tris counts the whole model and -protect weights it as before")
 	fs.Float64Var(&toonFace, "toon-face", 0.85, "with -toon, the `share` (0-1) by which the face's normals turn toward an ellipsoid around the head, so bands cross the face as they cross a ball, without nose and cheek shadows, and the outline does not trace the nose and lips; the lips' groove, which no longer shades, is inked into the face's base colour by the same share")
@@ -445,6 +447,9 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 				return usagef("-hair-parts: %v", err)
 			}
 		}
+		if hairFrom != "views" && hairFrom != "mesh" {
+			return usagef("-hair-from takes views or mesh, got %q", hairFrom)
+		}
 		var kinds []string
 		if hairKinds != "" {
 			for _, k := range strings.Split(hairKinds, ",") {
@@ -523,7 +528,11 @@ func defineMesh(a *app, fs *flag.FlagSet) func(args []string) error {
 			doc.Shapes = append(doc.Shapes, added...)
 			doc.FaceParts = parts
 			if backView != nil {
-				hrep, looks, err := scene.AddHairParts(sc.Built, concept, backView, parts, kinds)
+				add := scene.AddHairParts
+				if hairFrom == "mesh" {
+					add = scene.AddHairFromMesh
+				}
+				hrep, looks, err := add(sc.Built, concept, backView, parts, kinds)
 				if err != nil {
 					return usagef("-hair-parts %s: %v", hairPartsPath, err)
 				}

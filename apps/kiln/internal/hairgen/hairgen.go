@@ -25,6 +25,8 @@ type Spec struct {
 	MaxChains int
 	// Joints are the rig's joints the colliders hang on, by humanoid role (Head, Neck, Chest, LeftUpperArm, RightUpperArm), at rest in world space.
 	Joints map[string]V3
+	// Mesh is the generated model's hair FromMesh rebuilds.
+	Mesh *MeshHair
 }
 
 // Chain is one spring chain down a clump or neighbouring clumps: its joints from root to the tail, at rest in world space.
@@ -66,6 +68,8 @@ type Hair struct {
 	backCX float64
 	// capBottom is the cap's lowest height at each of its columns.
 	capBottom []float64
+	// mesh is the generated hair FromMesh rebuilt, which Score measures the clumps against too.
+	mesh *MeshHair
 }
 
 // Report is how well the hair matches the views.
@@ -79,10 +83,13 @@ type Report struct {
 	Chains int            `json:"chains"`
 	Joints int            `json:"joints"`
 	// FrontIoU and BackIoU are how much the hair seen from the front and back, behind the head and body, and the views' hair overlap.
-	FrontIoU  float64 `json:"frontIoU"`
-	BackIoU   float64 `json:"backIoU"`
-	Triangles int     `json:"triangles"`
-	Pin       bool    `json:"pin"`
+	FrontIoU float64 `json:"frontIoU"`
+	BackIoU  float64 `json:"backIoU"`
+	// MeshFrontIoU and MeshBackIoU are, for hair FromMesh rebuilt, how much it and the generated hair overlap seen from the front and back, behind the head and body.
+	MeshFrontIoU float64 `json:"meshFrontIoU,omitempty"`
+	MeshBackIoU  float64 `json:"meshBackIoU,omitempty"`
+	Triangles    int     `json:"triangles"`
+	Pin          bool    `json:"pin"`
 }
 
 // eyeY is the eyes' height: Eyes, or a share of the way from the figure's top, at pixel row top, down the head's headPx.
@@ -96,42 +103,49 @@ func (s Spec) eyeY(top, headPx float64) float64 {
 
 func (s Spec) wants(k Kind) bool { return s.Kinds == nil || slices.Contains(s.Kinds, k) }
 
-// Build makes the hair.
-func Build(sp Spec) (*Hair, error) {
+// views reads the hair off sp's front and back views: the view geometry Build and FromMesh share.
+type views struct {
+	// chinPx is the chin's row in the front view, headPx the head's height there, bandF the lowest row the hair is read down to.
+	chinPx, headPx, bandF float64
+	// f2bv maps the front view's pixels to the back view's.
+	f2bv func(x, y float64) (float64, float64)
+}
+
+// readViews reads the hair off sp's views into a new Hair.
+func readViews(sp Spec) (*Hair, views, error) {
+	var vs views
 	if len(sp.Scalp) == 0 {
-		return nil, errors.New("hairgen: no scalp")
+		return nil, vs, errors.New("hairgen: no scalp")
 	}
 	px := sp.Frame.Scale()
 	if px <= 0 {
-		return nil, errors.New("hairgen: the front view's frame is singular")
+		return nil, vs, errors.New("hairgen: the front view's frame is singular")
 	}
 	h := &Hair{front: newView(sp.Front), back: newView(sp.Back)}
 	fv, bv := h.front, h.back
 	if fv.bottom <= fv.top || bv.bottom <= bv.top {
-		return nil, errors.New("hairgen: a view has no figure")
+		return nil, vs, errors.New("hairgen: a view has no figure")
 	}
 	// The head's scale: the figure's top to the chin, in the front view's pixels.
 	_, chinPx := sp.Frame.Pixel(0, sp.Chin)
 	headPx := chinPx - fv.top
 	if headPx <= 0 {
-		return nil, fmt.Errorf("hairgen: the chin, %.3f m, is above the front view's figure", sp.Chin)
+		return nil, vs, fmt.Errorf("hairgen: the chin, %.3f m, is above the front view's figure", sp.Chin)
 	}
 	// The back view is the front's figure seen from behind: its own pixels map to the front's by the figures' heights and centres, mirrored.
 	s := (fv.bottom - fv.top) / (bv.bottom - bv.top)
 	bandF := chinPx + 0.85*headPx
 	bcx := bv.cx
-	bv2f := func(x, y float64) (float64, float64) { return fv.cx - (x-bcx)*s, fv.top + (y-bv.top)*s }
 	f2bv := func(x, y float64) (float64, float64) { return bcx - (x-fv.cx)/s, bv.top + (y-fv.top)/s }
 	H := bv.bottom - bv.top
 	collar := bv.collarColor(bv.top+0.17*H, bv.top+0.26*H)
 	if err := fv.readHair(bandF, collar); err != nil {
-		return nil, fmt.Errorf("front view: %w", err)
+		return nil, vs, fmt.Errorf("front view: %w", err)
 	}
 	_, bandB := f2bv(0, bandF)
 	if err := bv.readHair(bandB, collar); err != nil {
-		return nil, fmt.Errorf("back view: %w", err)
+		return nil, vs, fmt.Errorf("back view: %w", err)
 	}
-	_ = bv2f
 	// A silhouette is the same from in front and behind, mirrored: centre the back's hair on the front's, which the figures' own centres, with their arms and hems, need not.
 	if mf, okF := fv.hairMid(fv.top, chinPx); okF {
 		_, b0 := f2bv(0, fv.top)
@@ -141,6 +155,17 @@ func Build(sp Spec) (*Hair, error) {
 		}
 	}
 	h.backCX = bcx
+	return h, views{chinPx: chinPx, headPx: headPx, bandF: bandF, f2bv: f2bv}, nil
+}
+
+// Build makes the hair.
+func Build(sp Spec) (*Hair, error) {
+	h, vs, err := readViews(sp)
+	if err != nil {
+		return nil, err
+	}
+	fv, bv := h.front, h.back
+	headPx, bandF, f2bv := vs.headPx, vs.bandF, vs.f2bv
 	// The views' hair on a world grid a millimetre a cell.
 	topX, topY := sp.Frame.World(fv.cx, fv.top)
 	_, botY := sp.Frame.World(fv.cx, bandF)
@@ -268,6 +293,9 @@ func Build(sp Spec) (*Hair, error) {
 
 // HidesOnNeck reports whether p lies round the neck between the collar and the chin, where the concept shows bare neck or hair: what a body of its own leaves of the model there, the model's own hair and clothing pressed to the neck, goes.
 func (h *Hair) HidesOnNeck(p V3) bool {
+	if h.shell == nil {
+		return false
+	}
 	th, y, r := h.shell.polar(p)
 	return y > h.shoulder+0.075 && y < h.chin+0.01 && r < 0.11 && (r < h.neckR+0.02 || math.Cos(th) < 0.75)
 }
@@ -275,6 +303,9 @@ func (h *Hair) HidesOnNeck(p V3) bool {
 // Hides reports whether p, a point of the model the hair replaces, lies where the hair now is: outside the scalp over the head, as the model's own hair and ears do, or behind the neck within the hair hanging there, above the shoulders.
 func (h *Hair) Hides(p V3) bool {
 	s := h.shell
+	if s == nil {
+		return false
+	}
 	th, y, r := s.polar(p)
 	if y > s.y(s.top)+0.02 {
 		return false
