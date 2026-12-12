@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -227,6 +228,7 @@ func GraphClip(doc *gltf.Document, g *anim3d.Graph, o GraphOptions) (scene.GLBNo
 	}
 	var c sampledClip
 	// Discard notifications queued before this recording began.
+	morphs := make(map[int][]float32)
 	g.DrainEvents()
 	prev := 0.0
 	for i, t := range times {
@@ -242,6 +244,23 @@ func GraphClip(doc *gltf.Document, g *anim3d.Graph, o GraphOptions) (scene.GLBNo
 			e := fired.Event
 			rep.Events = append(rep.Events, scene.GLBClipEvent{Time: float32(t), Name: e.Name, Payload: e.Payload, Data: e.Data})
 		}
+		for node, sample := range pose.Morphs {
+			width := len(sample.Weights)
+			values, ok := morphs[node]
+			if !ok {
+				rest := gltf.ResolveWeights(doc, node)
+				if width == 0 || width != len(rest) || width > math.MaxUint32/4/len(times) {
+					return none, rep, fmt.Errorf("clip graph: invalid morph track on node %d", node)
+				}
+				// A target may first appear mid-take or disappear when a transition ends.
+				values = slices.Repeat(rest, len(times))
+				morphs[node] = values
+			}
+			if width != len(values)/len(times) {
+				return none, rep, fmt.Errorf("clip graph: morph width changed on node %d", node)
+			}
+			copy(values[i*width:], sample.Weights)
+		}
 		prev = t
 		note()
 		frame := slices.Clone(rp.restLocal)
@@ -256,6 +275,9 @@ func GraphClip(doc *gltf.Document, g *anim3d.Graph, o GraphOptions) (scene.GLBNo
 	}
 	rep.Duration, rep.Frames = r6(times[len(times)-1]), len(times)
 	an := rp.animation("", c)
+	for _, node := range slices.Sorted(maps.Keys(morphs)) {
+		an.Channels = append(an.Channels, scene.GLBNodeChannel{Node: node, Path: "weights", Values: morphs[node]})
+	}
 	an.Events = rep.Events
 	return an, rep, nil
 }
