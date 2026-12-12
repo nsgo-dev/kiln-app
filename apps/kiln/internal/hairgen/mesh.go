@@ -152,10 +152,107 @@ func cleanHair(pos []V3, cols []RGB, tris [][3]int, chin, floor float64, axis V3
 	return out
 }
 
+// repairHair mends what cleaning leaves of the generated hair: the teeth along its open edges, triangles hanging by one edge or less, are cut back, and holes no longer around than maxHole, where a skin-coloured or degenerate triangle was, are closed with a fan.
+func repairHair(pos []V3, tris [][3]int, maxHole float64) ([]V3, [][3]int) {
+	type edge = [2]int
+	key := func(a, b int) edge { return edge{min(a, b), max(a, b)} }
+	tris = slices.DeleteFunc(slices.Clone(tris), func(t [3]int) bool {
+		return t[0] == t[1] || t[1] == t[2] || t[0] == t[2] || triArea(pos[t[0]], pos[t[1]], pos[t[2]]) < 1e-10
+	})
+	count := func() map[edge]int {
+		m := map[edge]int{}
+		for _, t := range tris {
+			for k := range 3 {
+				m[key(t[k], t[(k+1)%3])]++
+			}
+		}
+		return m
+	}
+	for range 3 {
+		edges := count()
+		n := len(tris)
+		tris = slices.DeleteFunc(tris, func(t [3]int) bool {
+			open := 0
+			for k := range 3 {
+				if edges[key(t[k], t[(k+1)%3])] == 1 {
+					open++
+				}
+			}
+			return open >= 2
+		})
+		if len(tris) == n {
+			break
+		}
+	}
+	// The holes: loops of open edges, walked in the triangles' winding.
+	edges := count()
+	next := map[int][]int{}
+	for _, t := range tris {
+		for k := range 3 {
+			a, b := t[k], t[(k+1)%3]
+			if edges[key(a, b)] == 1 {
+				next[a] = append(next[a], b)
+			}
+		}
+	}
+	starts := make([]int, 0, len(next))
+	for v := range next {
+		starts = append(starts, v)
+		slices.Sort(next[v])
+	}
+	slices.Sort(starts)
+	used := map[edge]bool{}
+	for _, v0 := range starts {
+		for _, w0 := range next[v0] {
+			if used[edge{v0, w0}] {
+				continue
+			}
+			loop := []int{v0}
+			per := 0.0
+			a, b := v0, w0
+			closed := false
+			for range 64 {
+				used[edge{a, b}] = true
+				per += length(sub(pos[b], pos[a]))
+				if b == v0 {
+					closed = true
+					break
+				}
+				loop = append(loop, b)
+				nb := -1
+				for _, c := range next[b] {
+					if !used[edge{b, c}] {
+						nb = c
+						break
+					}
+				}
+				if nb < 0 {
+					break
+				}
+				a, b = b, nb
+			}
+			if !closed || len(loop) < 3 || per > maxHole {
+				continue
+			}
+			var c V3
+			for _, v := range loop {
+				c = add(c, pos[v])
+			}
+			ci := len(pos)
+			pos = append(pos, scale(c, 1/float64(len(loop))))
+			for i, v := range loop {
+				tris = append(tris, [3]int{loop[(i+1)%len(loop)], v, ci})
+			}
+		}
+	}
+	return pos, tris
+}
+
 // newSurface welds, cleans and smooths the generated hair and finds each point's shortest path over it to the crown, a point at the top of the head.
 func newSurface(mh *MeshHair, crown V3, chin, floor float64) *surface {
 	pos, cols, tris := weldMesh(mh.Tris, mh.Colors)
 	tris = cleanHair(pos, cols, tris, chin, floor, crown)
+	pos, tris = repairHair(pos, tris, meshMaxHole*(crown[1]-chin))
 	// Only the vertices the kept triangles use remain.
 	remap := make([]int, len(pos))
 	for i := range remap {
@@ -222,13 +319,29 @@ func newSurface(mh *MeshHair, crown V3, chin, floor float64) *surface {
 	for v := range rim {
 		slices.Sort(rim[v])
 	}
-	for range 12 {
+	// The vertices next to the edge follow it, so the triangles along it do not fold over as it straightens.
+	nearRim := make([]bool, n)
+	for v := range n {
+		if len(rim[v]) > 0 {
+			continue
+		}
+		for _, w := range s.adj[v] {
+			nearRim[v] = nearRim[v] || len(rim[w]) > 0
+		}
+	}
+	for range 30 {
 		next := slices.Clone(s.pos)
 		for v := range n {
-			if len(rim[v]) != 2 {
-				continue
+			switch {
+			case len(rim[v]) == 2:
+				next[v] = scale(add(add(scale(s.pos[v], 2), s.pos[rim[v][0]]), s.pos[rim[v][1]]), 0.25)
+			case nearRim[v]:
+				var c V3
+				for _, w := range s.adj[v] {
+					c = add(c, s.pos[w])
+				}
+				next[v] = lerp3(s.pos[v], scale(c, 1/float64(len(s.adj[v]))), 0.5)
 			}
-			next[v] = scale(add(add(scale(s.pos[v], 2), s.pos[rim[v][0]]), s.pos[rim[v][1]]), 0.25)
 		}
 		s.pos = next
 	}

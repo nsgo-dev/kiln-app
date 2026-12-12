@@ -3,6 +3,7 @@ package hairgen
 import (
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -136,5 +137,53 @@ func TestFromMeshIsDeterministic(t *testing.T) {
 func TestFromMeshNeedsTheModelsHair(t *testing.T) {
 	if _, err := FromMesh(testSpec()); err == nil {
 		t.Fatal("rebuilt hair from no model hair")
+	}
+}
+
+// TestRepairHairClosesHolesAndCutsTeeth mends a sheet with a missing triangle in its middle and a tooth hanging off its edge: the hole is closed, the tooth cut, and the sheet's own edge kept.
+func TestRepairHairClosesHolesAndCutsTeeth(t *testing.T) {
+	const n = 6
+	var pos []V3
+	for j := range n + 1 {
+		for i := range n + 1 {
+			pos = append(pos, V3{0.01 * float64(i), 0.01 * float64(j), 0})
+		}
+	}
+	at := func(i, j int) int { return j*(n+1) + i }
+	var tris [][3]int
+	for j := range n {
+		for i := range n {
+			if i == 3 && j == 3 {
+				continue
+			}
+			tris = append(tris, [3]int{at(i, j), at(i+1, j), at(i+1, j+1)}, [3]int{at(i, j), at(i+1, j+1), at(i, j+1)})
+		}
+	}
+	// The tooth: a triangle off the bottom edge, held by one edge.
+	pos = append(pos, V3{0.005, -0.01, 0})
+	tris = append(tris, [3]int{at(1, 0), at(0, 0), len(pos) - 1})
+	tooth := len(pos) - 1
+	pos, got := repairHair(pos, tris, 0.1)
+	open := map[[2]int]int{}
+	for _, tr := range got {
+		for k := range 3 {
+			a, b := tr[k], tr[(k+1)%3]
+			open[[2]int{min(a, b), max(a, b)}]++
+		}
+	}
+	for e, c := range open {
+		if c != 1 {
+			continue
+		}
+		for _, v := range e {
+			if p := pos[v]; p[0] > 0.001 && p[0] < 0.059 && p[1] > 0.001 && p[1] < 0.059 {
+				t.Fatalf("an open edge is left inside the sheet at %v", p)
+			}
+		}
+	}
+	for _, tr := range got {
+		if slices.Contains(tr[:], tooth) {
+			t.Fatal("the tooth is not cut")
+		}
 	}
 }
