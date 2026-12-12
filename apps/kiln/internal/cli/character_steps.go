@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/game/pkg/gltf"
+
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/anim"
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/gen"
@@ -188,6 +190,10 @@ type characterClip struct {
 	// Travel is how far forward (+Z) the hips move over the clip, and Lift how high a jump rises, in metres; the review frames them.
 	Travel float64 `json:"travel,omitempty"`
 	Lift   float64 `json:"lift,omitempty"`
+	// SpringSeam, HairHits and SkirtHits are what kiln clip's spring bake reported: a cycle's largest chain turn across its loop before closing it, in degrees, and the keys a hair or skirt chain passes into its colliders.
+	SpringSeam float64 `json:"springSeam,omitempty"`
+	HairHits   int     `json:"hairHits,omitempty"`
+	SkirtHits  int     `json:"skirtHits,omitempty"`
 }
 
 func (p *characterRun) clipsStep() (characterStep, error) {
@@ -215,6 +221,9 @@ func (p *characterRun) clipsStep() (characterStep, error) {
 			cl := characterClip{Name: c, Duration: gr.Duration, Lift: gr.Height}
 			if !gr.InPlace {
 				cl.Travel = max(gr.Speed*gr.Duration, gr.Distance)
+			}
+			if sp := doc.Springs; sp != nil {
+				cl.SpringSeam, cl.HairHits, cl.SkirtHits = sp.Seam, sp.HairHits, sp.SkirtHits
 			}
 			clips = append(clips, cl)
 			if doc.Springs != nil {
@@ -582,10 +591,67 @@ func (p *characterRun) clipCamera(c characterClip, fs size) (eye, at string) {
 	return vec3(d, y+0.1*h, z), vec3(0, y, z)
 }
 
-// writeClipCutscene writes the timeline that plays clip c on the model for its length, beside the scene, whose file it names.
+// writeClipCutscene writes the timeline that plays clip c on the model for its length, beside the scene, whose file it names. A clip that keys the face's blink shape also gets a morph track playing it, in an animation file beside the cutscene: NSGo Game's timeline plays a gltfClip's joints but not its morph weights.
 func (p *characterRun) writeClipCutscene(c characterClip) (string, error) {
 	path := p.file("." + c.Name + ".cutscene.yaml")
 	length := strconv.FormatFloat(c.Duration, 'f', 4, 64) + "s"
 	body := fmt.Sprintf("version: 2\nkind: timeline\nscene: %s\nlength: %s\ntracks:\n  - id: play\n    kind: animation\n    target: %s\n    clips:\n      - {start: 0s, duration: %s, gltfClip: %s}\n", filepath.Base(p.scene), length, p.target(), length, c.Name)
+	keys, err := clipBlink(p.cur, c.Name)
+	if err != nil {
+		return "", err
+	}
+	if len(keys) > 0 {
+		face := p.file("." + c.Name + ".blink.animation.yaml")
+		var b strings.Builder
+		fmt.Fprintf(&b, "type: animation\nversion: 1\nlength: %s\ntracks:\n- target: %s\n  property: morph.blink\n  keys:\n", strconv.FormatFloat(c.Duration, 'f', 4, 64), p.target())
+		end, _ := strconv.ParseFloat(strconv.FormatFloat(c.Duration, 'f', 4, 64), 64)
+		for _, k := range keys {
+			// Keys on the timeline's 4-decimal length, the last one at its end.
+			t, _ := strconv.ParseFloat(strconv.FormatFloat(k[0], 'f', 4, 64), 64)
+			fmt.Fprintf(&b, "  - {time: %s, value: %s}\n", strconv.FormatFloat(min(t, end), 'f', -1, 64), strconv.FormatFloat(k[1], 'f', 4, 64))
+		}
+		if err := os.WriteFile(face, []byte(b.String()), 0o644); err != nil {
+			return "", err
+		}
+		body += fmt.Sprintf("  - id: blink\n    kind: animation\n    target: %s\n    clips:\n      - {start: 0s, duration: %s, animation: %s}\n", p.target(), length, filepath.Base(face))
+	}
 	return path, os.WriteFile(path, []byte(body), 0o644)
+}
+
+// clipBlink returns the keys, as time and weight, of the blink morph target in the clip named name of the model glb, nil when the clip keys no blink.
+func clipBlink(glb, name string) ([][2]float64, error) {
+	data, err := os.ReadFile(glb)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", glb, err)
+	}
+	for _, an := range doc.Animations {
+		if an.Name != name {
+			continue
+		}
+		for _, ch := range an.Channels {
+			if ch.Path != gltf.PathWeights || ch.TargetNode < 0 || ch.TargetNode >= len(doc.Nodes) || ch.Stride <= 0 || ch.Interpolation == gltf.InterpolationCubicSpline {
+				continue
+			}
+			m := doc.Nodes[ch.TargetNode].Mesh
+			if m < 0 || m >= len(doc.Meshes) {
+				continue
+			}
+			bi := slices.Index(doc.Meshes[m].MorphTargetNames(), "blink")
+			if bi < 0 || bi >= ch.Stride || len(ch.Values) < len(ch.Times)*ch.Stride {
+				continue
+			}
+			var keys [][2]float64
+			for k, t := range ch.Times {
+				keys = append(keys, [2]float64{float64(t), float64(ch.Values[k*ch.Stride+bi])})
+			}
+			if slices.ContainsFunc(keys, func(k [2]float64) bool { return k[1] > 0 }) {
+				return keys, nil
+			}
+		}
+	}
+	return nil, nil
 }

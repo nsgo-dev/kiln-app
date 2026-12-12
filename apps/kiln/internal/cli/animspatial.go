@@ -40,8 +40,11 @@ type animContactsInfo struct {
 	Slides        []animSlide     `json:"slides"`
 	Pops          []animPop       `json:"pops"`
 	// SkinCollapses and SkinIntersections are the skin-collapse and skin-self-intersect findings.
-	SkinCollapses      []animSkinCollapse   `json:"skinCollapses"`
-	SkinIntersections  []animSkinIntersect  `json:"skinIntersections"`
+	SkinCollapses     []animSkinCollapse  `json:"skinCollapses"`
+	SkinIntersections []animSkinIntersect `json:"skinIntersections"`
+	// ChainHits are the frames in which a skin's hair or skirt chains pass into the colliders of their spring setup, and Timing the spacing of the skinned bodies' motion, absent without a skin.
+	ChainHits          []animChainHits      `json:"chainHits"`
+	Timing             *animTiming          `json:"timing,omitempty"`
 	ClothIntersections []animClothIntersect `json:"clothIntersections,omitempty"`
 }
 
@@ -176,12 +179,33 @@ func (f *animFrameMesh) groundContact(surface *cad.SpatialMesh) (int, float64) {
 	return index, gap
 }
 
-// animPlant is a run of frames in which one vertex of an object stays planted on the ground.
+// animPlant is a run of frames in which one vertex of an object stays planted on the ground: where it was planted, and where it was last.
 type animPlant struct {
 	vert, nverts int
 	x, z         float64
+	at           [3]float64
 	first, last  int
 	drift        float64
+}
+
+// plantStep is how far in metres a planted vertex's index may land from where the vertex was a frame before before the plant looks for it by position: WorldMeshes welds vertices by position, so a skinned mesh's vertex indices shift whenever a pose makes two of them meet or part, and a vertex then within plantStep of the last position is taken for the planted one.
+const plantStep = 0.02
+
+// dist3 is the distance between a and b.
+func dist3(a, b [3]float64) float64 {
+	return math.Sqrt((a[0]-b[0])*(a[0]-b[0]) + (a[1]-b[1])*(a[1]-b[1]) + (a[2]-b[2])*(a[2]-b[2]))
+}
+
+// nearestVert returns the index of the vertex of verts nearest at and its distance.
+func nearestVert(verts [][3]float64, at [3]float64) (int, float64) {
+	best, bd := -1, math.Inf(1)
+	for i, v := range verts {
+		dx, dy, dz := v[0]-at[0], v[1]-at[1], v[2]-at[2]
+		if d := dx*dx + dy*dy + dz*dz; d < bd {
+			best, bd = i, d
+		}
+	}
+	return best, math.Sqrt(bd)
 }
 
 // animContactFindings poses every frame of the clip and reports, as sweep warnings located on the track that moves the object:
@@ -195,7 +219,7 @@ type animPlant struct {
 //
 // It leaves the scene in the pose Load found it in.
 func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string) (*animContactsInfo, []diag.Diagnostic, error) {
-	info := &animContactsInfo{Frames: c.Frames, Intersections: []animIntersect{}, BelowGround: []animDepth{}, Slides: []animSlide{}, Pops: []animPop{}, SkinCollapses: []animSkinCollapse{}, SkinIntersections: []animSkinIntersect{}}
+	info := &animContactsInfo{Frames: c.Frames, Intersections: []animIntersect{}, BelowGround: []animDepth{}, Slides: []animSlide{}, Pops: []animPop{}, SkinCollapses: []animSkinCollapse{}, SkinIntersections: []animSkinIntersect{}, ChainHits: []animChainHits{}}
 	if sc == nil || sc.Built == nil || c.Frames < 1 {
 		return info, nil, nil
 	}
@@ -247,6 +271,8 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 		index[id] = i
 	}
 	skins := newSkinChecks(sc)
+	chains := newChainChecks(sc, skins)
+	var speeds []float64
 	cloth := map[string]*animClothIntersect{}
 	for _, sheet := range sc.Built.ClothList {
 		cloth[sheet.Object] = &animClothIntersect{Object: sheet.Object}
@@ -312,6 +338,15 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 		c.Pose(c.Time(n))
 		for _, k := range skins {
 			k.frame(n)
+		}
+		if len(chains) > 0 {
+			speed := 0.0
+			for _, ch := range chains {
+				speed += ch.frame(n)
+			}
+			if n > 1 {
+				speeds = append(speeds, speed/float64(len(chains)))
+			}
 		}
 		frame := map[string]*animFrameMesh{}
 		var ids []string
@@ -413,16 +448,25 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 			}
 			// Planted vertices that drift.
 			if p := plants[id]; p != nil {
-				if len(f.m.Verts) == p.nverts && p.last == n-1 && math.Abs(groundGap(surface, f.m.Verts[p.vert])) <= plantTol {
-					v := f.m.Verts[p.vert]
-					p.last = n
+				vi := -1
+				if len(f.m.Verts) == p.nverts {
+					vi = p.vert
+				}
+				if vi < 0 || dist3(f.m.Verts[vi], p.at) > plantStep {
+					if near, d := nearestVert(f.m.Verts, p.at); d <= plantStep {
+						vi = near
+					}
+				}
+				if vi >= 0 && p.last == n-1 && math.Abs(groundGap(surface, f.m.Verts[vi])) <= plantTol {
+					v := f.m.Verts[vi]
+					p.last, p.at, p.vert, p.nverts = n, v, vi, len(f.m.Verts)
 					p.drift = max(p.drift, math.Hypot(v[0]-p.x, v[2]-p.z))
 					continue
 				}
 				closePlant(id)
 			}
 			if math.Abs(gap) <= plantTol {
-				plants[id] = &animPlant{vert: vertex, nverts: len(f.m.Verts), x: low[0], z: low[2], first: n, last: n}
+				plants[id] = &animPlant{vert: vertex, nverts: len(f.m.Verts), x: low[0], z: low[2], at: low, first: n, last: n}
 			}
 		}
 		if len(cloth) > 0 {
@@ -488,6 +532,23 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 				fmt.Sprintf("spread the change of %q over several frames: add keys around the jump, or space its keys further apart", id), frames))
 		}
 	}
+	info.ChainHits = chainFindings(chains)
+	for _, h := range info.ChainHits {
+		var frames []int
+		for _, r := range h.Frames {
+			for f := r[0]; f <= r[1]; f++ {
+				frames = append(frames, f)
+			}
+		}
+		ds = append(ds, c.Warning(diag.CodeAnimIntersect, h.Object,
+			fmt.Sprintf("%q: its %s chains pass into their spring colliders in %d of %d frames", h.Object, h.Kind, h.Count, c.Frames),
+			fmt.Sprintf("give the %s colliders room in those frames, or move the body less there", h.Kind), frames))
+	}
+	fps := float64(c.FPS)
+	if fps <= 0 {
+		fps = anim.DefaultFPS
+	}
+	info.Timing = timingOf(speeds, fps, c.Frames)
 	for _, id := range order {
 		h := cloth[id]
 		if h == nil || len(h.frames) == 0 {

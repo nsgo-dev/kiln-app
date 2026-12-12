@@ -701,6 +701,7 @@ func finishSprings(rp *rigPose, an scene.GLBNodeAnimation, frames [][]math3d.Tra
 	}
 	out := rp.animation(an.Name, c)
 	out.Events = an.Events
+	// The springs move joints only; the clip's morph weights pass through.
 	for _, ch := range an.Channels {
 		if ch.Path == "weights" {
 			out.Channels = append(out.Channels, ch)

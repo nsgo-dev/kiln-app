@@ -158,9 +158,9 @@ type CharacterGame struct {
 // Game defaults: a commercial anime hero's budget, a three-level LOD chain, a 2K atlas and every rig, face, clip and export kiln makes.
 var (
 	DefaultGameLODs        = []float64{1, 0.5, 0.25}
-	DefaultGameClips       = []string{"idle", "walk", "run", "attack", "jump"}
+	DefaultGameClips       = []string{"idle", "idle_alt", "walk", "run", "jump", "attack1", "attack2", "hit", "cast"}
 	DefaultGameExpressions = []string{"visemes", "arkit"}
-	GameClips              = []string{"idle", "walk", "run", "attack", "jump"}
+	GameClips              = []string{"idle", "idle_alt", "walk", "run", "jump", "attack", "attack1", "attack2", "hit", "cast"}
 	GameExports            = []string{"glb", "vrm", "usd"}
 	GameLooks              = []string{"toon", "pbr"}
 )
@@ -658,7 +658,7 @@ var characterFormat = sync.OnceValues(func() (*formspec.Format, error) {
 			"CharacterGame.chains":      {Type: words, Default: "[hair,skirt]", Doc: "secondary bone chains kiln rig adds; [] adds none"},
 			"CharacterGame.expressions": {Type: words, Default: "[visemes,arkit]", Doc: "face shape sets, with vrm first when left out and the face is painted in the texture; [] adds none"},
 			"CharacterGame.look":        {Default: DefaultGameLook, Enum: GameLooks},
-			"CharacterGame.clips":       {Type: formspec.List(formspec.Enum(GameClips...)), Default: "[idle,walk,run,attack,jump]", Doc: "motions written into the rig; [] writes none"},
+			"CharacterGame.clips":       {Type: formspec.List(formspec.Enum(GameClips...)), Default: "[idle,idle_alt,walk,run,jump,attack1,attack2,hit,cast]", Doc: "motions written into the rig, attack the same swing as attack1 under the older name; [] writes none"},
 			"CharacterGame.export":      {Type: formspec.List(formspec.Enum(GameExports...)), Default: "[glb,vrm,usd]", Doc: "deliverables in export/: glb with LODs, vrm, and usd, a glTF for Apple's USDZ converter"},
 		},
 	})
