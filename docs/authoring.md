@@ -488,7 +488,7 @@ Every clip operation simulates a rig's hair and skirt chains over the clip and k
 
 An NSGo Game animation graph (`*.animgraph.yaml`: layers of state machines, blend spaces, one-shots and masks over a model's clips) is what a game plays at run time. `kiln check hero.animgraph.yaml` validates it with NSGo Game's own loader, as `game check` does: the schema, then every clip, mask bone, parameter, condition and modifier against the model `model` names, from the graph's directory or a directory above it such as the project root. Findings are on their lines (`anim-parse`); a model that cannot be found is `missing-asset`.
 
-`kiln clip graph` plays a graph on a rig and writes what it poses as a named clip, so the usual cutscene tools preview a state or a blend space before the game runs:
+`kiln clip graph` plays a graph on a rig and bakes its joint poses, blended morph weights and machine events into a named clip, so the usual cutscene tools preview a state or a blend space before the game runs:
 
 ```sh
 kiln clip graph rig.glb -graph hero.animgraph.yaml -set speed=0:6 -duration 4 -name sweep -o rig.glb

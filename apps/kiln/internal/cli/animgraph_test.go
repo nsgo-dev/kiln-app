@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/game/pkg/gltf"
 
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 )
@@ -206,6 +209,50 @@ root:
 		e, r := events[i], rep.Events[i]
 		if e.Name != "footstep" || e.Payload != side || e.Time != []float32{.1, .3}[i/2] || r.Name != e.Name || r.Payload != e.Payload || r.Time != e.Time {
 			t.Fatalf("steps = %+v, report %+v", events, rep.Events)
+		}
+	}
+}
+
+func TestClipGraphMorphs(t *testing.T) {
+	dir, node := faceClipRig(t)
+	clipRun(t, dir, "idle", "-duration", "1")
+	graph := filepath.Join(dir, "face.animgraph.yaml")
+	writeTestFile(t, graph, `type: animgraph
+version: 1
+model: rig.glb
+params:
+  - {name: amount, type: float}
+root:
+  layers:
+    - name: base
+      machine:
+        entry: mix
+        states:
+          - name: mix
+            blend1d:
+              param: amount
+              samples:
+                - {at: 0, clip: idle}
+                - {at: 1, clip: face}
+`)
+	clipRun(t, dir, "graph", "-graph", graph, "-set", "amount=0:1", "-duration", "1", "-fps", "24", "-name", "ramp")
+	doc := loadGLBDoc(t, filepath.Join(dir, "rig.glb"))
+	ai := slices.IndexFunc(doc.Animations, func(a gltf.Animation) bool { return a.Name == "ramp" })
+	if ai < 0 {
+		t.Fatal("missing graph clip")
+	}
+	g := newGLBPoser(t, filepath.Join(dir, "rig.glb"))
+	end, bind := g.pose(t, "ramp", 1), g.pose(t, "face", 1)
+	for _, joint := range clipJoints {
+		if !end[joint].ApproxEqual(bind[joint], 1e-5) {
+			t.Fatalf("face-only endpoint moved %s from %v to %v", joint, bind[joint], end[joint])
+		}
+	}
+	for i, want := range [][3]float32{{}, {.125, 0, .025}, {.5, 0, .1}, {.375, .1875, .45}} {
+		at := float32(i) / 4
+		got, ok := gltf.SampleMorphWeights(doc.Animations[ai], node, at, nil)
+		if !ok || !slices.EqualFunc(got, want[:], func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-5 }) {
+			t.Fatalf("at %g got %v, want %v", at, got, want)
 		}
 	}
 }
