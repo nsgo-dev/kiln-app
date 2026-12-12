@@ -437,7 +437,12 @@ tracks:
 	if len(discrete) != 1 || len(swept) > 0 && swept[0].MaxPairs >= discrete[0].MaxPairs {
 		t.Fatalf("fast fold did not improve: discrete %+v swept %+v", discrete, swept)
 	}
-	for _, mode := range []string{"selfContact", "sweptSelfContact"} {
+	for _, fps := range []string{"1", "24", "120"} {
+		if got := check(strings.Replace(fast, "selfContact", "meshSelfContact", 1), fps); len(got) != 0 {
+			t.Fatalf("mesh contact at %s fps left crossings: %+v", fps, got)
+		}
+	}
+	for _, mode := range []string{"selfContact", "sweptSelfContact", "meshSelfContact"} {
 		if got := check(strings.Replace(protected, "selfContact", mode, 1), "24"); len(got) != 0 {
 			t.Fatalf("%s left crossings: %+v", mode, got)
 		}
