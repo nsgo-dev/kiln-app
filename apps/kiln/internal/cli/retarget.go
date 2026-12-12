@@ -19,7 +19,7 @@ import (
 var retargetCommand = &command{
 	name:    "retarget",
 	args:    "-from <clips.glb|.gltf|.bvh> -to <rig.glb> -o <out.glb>",
-	summary: "Carry a humanoid model's animation clips, or a BVH motion capture, onto another humanoid rig, as named glTF animations a cutscene's gltfClip plays",
+	summary: "Transfer humanoid motion, clip events and named morph targets from glTF or motion from BVH onto another humanoid rig",
 	define:  defineRetarget,
 }
 

@@ -212,3 +212,47 @@ func TestIdleShiftAndBlink(t *testing.T) {
 		t.Errorf("gazeAt held %g", y)
 	}
 }
+
+func TestRetargetFaceBindings(t *testing.T) {
+	src, dst := vrmRig(t), vrmRig(t)
+	face := len(src.Nodes) - 1
+	src.Nodes = append(src.Nodes, gltf.Node{Name: "Lashes", Mesh: 0})
+	dst.Nodes[face].Weights = []float32{.3, .4}
+	dst.Meshes[0].Extras = json.RawMessage(`{"targetNames":["blink","smile"]}`)
+	clip := gltf.Animation{Channels: []gltf.AnimationChannel{
+		{TargetNode: face, Path: gltf.PathWeights, Stride: 2, Times: []float32{0, 1}, Values: []float32{0, .2, 0, 1}, Interpolation: gltf.InterpolationStep},
+		{TargetNode: face + 1, Path: gltf.PathWeights, Stride: 2, Times: []float32{0, 1}, Values: []float32{0, .5, 0, .8}, Interpolation: gltf.InterpolationLinear},
+	}}
+	out := scene.GLBNodeAnimation{Times: []float32{0, .5, 1}}
+	count, err := retargetMorphs(&out, src, dst, &clip)
+	if err != nil || count != 1 || len(out.Channels) != 1 {
+		t.Fatalf("matching face: %v %+v", err, out)
+	}
+	values := out.Channels[0].Values
+	for i, want := range []float32{.2, .4, .2, .4, 1, .4} {
+		if values[i] != want {
+			t.Fatalf("step or default mismatch: %v", values)
+		}
+	}
+	dst.Nodes[face].Name = "Unknown"
+	out.Channels = nil
+	if n, err := retargetMorphs(&out, src, dst, &clip); err != nil || n != 0 || len(out.Channels) != 0 {
+		t.Fatalf("ambiguous target animated: %v %+v", err, out)
+	}
+	dst.Nodes[face].Name = "Face"
+	dst.Meshes[0].Extras = json.RawMessage(`{"targetNames":["blink","blink"]}`)
+	if n, err := retargetMorphs(&out, src, dst, &clip); err != nil || n != 0 || len(out.Channels) != 0 {
+		t.Fatalf("duplicate targets animated: %v %+v", err, out)
+	}
+}
+
+func TestRetargetEventBetweenFrames(t *testing.T) {
+	clip := &anim3d.Clip{Events: []anim3d.ClipEvent{
+		{Time: .127, Name: "footstep", Payload: "right", Data: map[string]any{"surface": "slate"}},
+		{Time: .127, Name: "accent"},
+	}}
+	got := glbAnimation(clip, -1).Events
+	if len(got) != 2 || got[0].Time != .127 || got[0].Name != "footstep" || got[0].Payload != "right" || got[0].Data["surface"] != "slate" || got[1].Name != "accent" {
+		t.Fatalf("event order, timing or data changed: %+v", got)
+	}
+}
