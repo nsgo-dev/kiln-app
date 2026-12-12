@@ -310,3 +310,69 @@ func TestLoadEmbeddedGLTFAnimation(t *testing.T) {
 		t.Fatalf("node X at t=1s = %v, want 1.0", movedX)
 	}
 }
+
+func TestSweptClothPlayback(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, source string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(source), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	scene := write("flag.scene.yaml", `version: 4
+layers:
+  - name: main
+    objects:
+      - id: cam
+        posZ: 5
+        camera: {current: true}
+      - id: flag
+        rotX: -1.56
+        components:
+          cloth3d: {width: 1, height: 1.5, cols: 8, rows: 12, pins: [topLeft, topRight], disableBending: true, sweptSelfContact: true, particleRadius: 0.0625}
+`)
+	write("pan.animation.yaml", `type: animation
+version: 1
+length: 1
+tracks:
+  - property: x
+    keys: [{time: 0, value: 0}, {time: 1, value: 0.1}]
+`)
+	cut := write("flag.cutscene.yaml", `version: 2
+kind: timeline
+scene: flag.scene.yaml
+length: 1s
+tracks:
+  - id: pan
+    kind: animation
+    target: cam
+    clips:
+      - {start: 0s, duration: 1s, animation: pan.animation.yaml}
+`)
+	asset, err := Load(scene, cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := asset.Scene.Built().Cloths["flag"]
+	if flag == nil || !flag.SoftWorld.SweptSelfContact || asset.Animation == nil {
+		t.Fatal("missing swept cloth playback")
+	}
+	tip := &flag.SoftWorld.Particles[flag.Grid.Index(8, 12)]
+	rest := tip.Pos
+	asset.Animation.Seek(time.Second / 2)
+	half := tip.Pos
+	if half == rest {
+		t.Fatal("cloth did not move")
+	}
+	asset.Animation.Seek(time.Second)
+	asset.Animation.Seek(time.Second / 2)
+	if tip.Pos != half {
+		t.Fatal("rewind changed cloth pose")
+	}
+	asset.Animation.Reset()
+	if tip.Pos != rest {
+		t.Fatal("reset lost bind pose")
+	}
+}

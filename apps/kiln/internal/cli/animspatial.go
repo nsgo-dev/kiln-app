@@ -487,7 +487,7 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 		info.ClothIntersections = append(info.ClothIntersections, *h)
 		ds = append(ds, c.Warning(diag.CodeClothSelfIntersect, id,
 			fmt.Sprintf("cloth %q crosses itself in %d of %d frame intervals, up to %d triangle pairs at %s s (frame %d) near %s", id, len(h.frames), c.Frames, h.MaxPairs, num(h.MaxTime), h.MaxFrame, fmtVec(h.Point)),
-			"check cloth3d.selfContact and particleRadius, then adjust pins, wind or bending stiffness", h.frames))
+			"check cloth3d.selfContact and particleRadius, try sweptSelfContact for fast folds, then adjust pins, wind or bending stiffness", h.frames))
 	}
 	var sds []diag.Diagnostic
 	info.SkinCollapses, info.SkinIntersections, sds = skinFindings(c, skins)
