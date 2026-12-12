@@ -130,27 +130,13 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 			c.Mesh.Bones[v], c.Mesh.Weights[v] = weight(c.Chain, f)
 		}
 	}
+	h.spans, h.weight = spans, weight
 	if h.shell == nil {
 		// Over rebuilt hair the cap follows the clump nearest each of its points.
 		for v, p := range h.Cap.Pos {
-			best, bk, bd := -1, 0, math.Inf(1)
-			for i := range h.Clumps {
-				c := &h.Clumps[i]
-				if c.Kind == KindAhoge || c.Chain < 0 {
-					continue
-				}
-				for k := range c.spine {
-					if d := length(sub(c.spine[k], p)); d < bd {
-						best, bk, bd = i, k, d
-					}
-				}
+			if bn, bw, ok := h.nearestClumpWeight(p); ok {
+				h.Cap.Bones[v], h.Cap.Weights[v] = bn, bw
 			}
-			if best < 0 {
-				continue
-			}
-			c := &h.Clumps[best]
-			sp0 := spans[best]
-			h.Cap.Bones[v], h.Cap.Weights[v] = weight(c.Chain, (c.arc[bk]-sp0.s0)/max(sp0.s1-sp0.s0, 1e-6))
 		}
 	} else {
 		h.weighCap(spans, weight)
@@ -173,6 +159,42 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 	if h.neckR == 0 {
 		h.neckR = 0.2 * headM
 	}
+}
+
+// nearestClumpWeight is the bones and weights of the chained clump's spine point nearest p, false when no clump hangs from a chain.
+func (h *Hair) nearestClumpWeight(p V3) ([2]int, [2]float64, bool) {
+	best, bk, bd := -1, 0, math.Inf(1)
+	for i := range h.Clumps {
+		c := &h.Clumps[i]
+		if c.Kind == KindAhoge || c.Chain < 0 {
+			continue
+		}
+		for k := range c.spine {
+			if d := length(sub(c.spine[k], p)); d < bd {
+				best, bk, bd = i, k, d
+			}
+		}
+	}
+	if best < 0 {
+		return [2]int{}, [2]float64{}, false
+	}
+	c := &h.Clumps[best]
+	sp0 := h.spans[best]
+	bn, bw := h.weight(c.Chain, (c.arc[bk]-sp0.s0)/max(sp0.s1-sp0.s0, 1e-6))
+	return bn, bw, true
+}
+
+// WeighPoints weights points of a surface the hair stands in for, such as the generated model's own textured hair, as the rebuilt hair's cap is weighted: each to the chained clump's spine point nearest it, bone 0 being the head and then the chains' joints in order. A point gets the head alone when no clump hangs from a chain.
+func (h *Hair) WeighPoints(pts []V3) ([][2]int, [][2]float64) {
+	bones, weights := make([][2]int, len(pts)), make([][2]float64, len(pts))
+	for v, p := range pts {
+		bn, bw, ok := h.nearestClumpWeight(p)
+		if !ok {
+			bn, bw = [2]int{0, 0}, [2]float64{1, 0}
+		}
+		bones[v], weights[v] = bn, bw
+	}
+	return bones, weights
 }
 
 // weighCap weights the cap like the clump over it at each angle, by height, so its lower edge swings with them.
