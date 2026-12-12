@@ -267,8 +267,10 @@ func TestClipGraphStepHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	head := slices.IndexFunc(doc.Nodes, func(n gltf.Node) bool { return n.Name == "head" })
 	hold := scene.GLBNodeAnimation{Name: "hold", Times: []float32{0, .5, 1}, Channels: []scene.GLBNodeChannel{
 		{Node: pelvis, Path: "translation", Interpolation: "STEP", Values: []float32{0, .92, 0, .3, .92, 0, 0, .92, 0}},
+		{Node: head, Path: "translation", Interpolation: "LINEAR", Times: []float32{0, .375, 1}, Values: []float32{0, .34, 0, .12, .34, 0, 0, .34, 0}},
 		{Node: pelvis, Path: "scale", Interpolation: "CUBICSPLINE", Times: []float32{0, 1}, Values: []float32{0, 0, 0, 1, 1, 1, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0}},
 	}}
 	data, _, err = scene.AppendGLBAnimations(data, []scene.GLBNodeAnimation{hold})
@@ -304,7 +306,9 @@ root:
 	}
 	baked := animation(p.doc, "baked")
 	for _, source := range hold.Channels {
-		i := slices.IndexFunc(baked.Channels, func(c gltf.AnimationChannel) bool { return string(c.Path) == source.Path && c.TargetNode == pelvis })
+		i := slices.IndexFunc(baked.Channels, func(c gltf.AnimationChannel) bool {
+			return string(c.Path) == source.Path && c.TargetNode == source.Node
+		})
 		if i < 0 || string(baked.Channels[i].Interpolation) != source.Interpolation || !slices.Equal(baked.Channels[i].Values, source.Values) {
 			t.Fatalf("lost original keys for %s", source.Path)
 		}
@@ -349,5 +353,35 @@ root:
 	p = newGLBPoser(t, path)
 	if got := p.pose(t, "fast", .25)["pelvis"]; !got.ApproxEqual(p.pose(t, "hold", .5)["pelvis"], 1e-5) {
 		t.Fatalf("retimed graph overwritten by source: %v", got)
+	}
+
+	clipRun(t, dir, "retime", "-clip", "hold", "-speed", "0.5", "-trim", "0.125,0.875", "-fps", "3", "-name", "slow")
+	clipRun(t, dir, "retime", "-clip", "hold", "-speed", "2", "-fps", "3", "-name", "double")
+	clipRun(t, dir, "retime", "-clip", "hold", "-trim", "0.6,0.9", "-fps", "3", "-name", "late")
+	p = newGLBPoser(t, path)
+	for _, tc := range []struct {
+		name                 string
+		start, speed, length float64
+	}{
+		{"slow", .125, .5, 1.5}, {"double", 0, 2, .5}, {"fast", 0, 2, 1}, {"late", .6, 1, .3},
+	} {
+		for i := range 129 {
+			at := tc.length * float64(i) / 128
+			sample := func(name string, at float64) (float32, float32, float32) {
+				p.pose(t, name, at)
+				tr := p.player.LocalTransform(pelvis)
+				return tr.Pos.X, tr.Scale.X, p.player.LocalTransform(head).Pos.X
+			}
+			x, scale, headX := sample(tc.name, at)
+			wantX, wantScale, wantHead := sample("hold", tc.start+at*tc.speed)
+			if math.Abs(float64(headX-wantHead)) > 1e-5 {
+				t.Errorf("%s at %g: head %g, want %g", tc.name, at, headX, wantHead)
+				break
+			}
+			if x != wantX || math.Abs(float64(scale-wantScale)) > 1e-5 {
+				t.Errorf("%s at %g: pelvis (%g, %g), want (%g, %g)", tc.name, at, x, scale, wantX, wantScale)
+				break
+			}
+		}
 	}
 }
