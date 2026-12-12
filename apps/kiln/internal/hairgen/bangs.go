@@ -45,6 +45,12 @@ func sweepRibbon(kind Kind, rings []ring) Clump {
 			}
 		}
 	}
+	// The faces wind outward, out of the lens, whichever way round the rings' side runs: the toon outline's hull is pushed out along the normals.
+	if len(rings) > 1 && dot(cross(sub(rings[1].p, rings[0].p), rings[0].side), rings[0].out) < 0 {
+		for i, t := range m.Tris {
+			m.Tris[i] = [3]int{t[0], t[2], t[1]}
+		}
+	}
 	c.Length = c.arc[len(c.arc)-1]
 	c.Tip = rings[len(rings)-1].p
 	c.detach = c.arc[0] + 0.3*(c.Length-c.arc[0])

@@ -98,14 +98,16 @@ func (h *Hair) Score(sp Spec) {
 				built = append(built, Tri{m.Pos[t[0]], m.Pos[t[1]], m.Pos[t[2]]})
 			}
 		}
+		// Under the views' lowest hair the model's hair-coloured triangles are its clothing, which FromMesh drops.
 		occ := append(slices.Clone(sp.Scalp), sp.Body...)
-		h.Report.MeshFrontIoU = round4(orthoIoU(built, h.mesh.Tris, occ, false))
-		h.Report.MeshBackIoU = round4(orthoIoU(built, h.mesh.Tris, occ, true))
+		floor := h.hairFloor(sp) - meshFloorMargin
+		h.Report.MeshFrontIoU = round4(orthoIoU(built, h.mesh.Tris, occ, false, floor))
+		h.Report.MeshBackIoU = round4(orthoIoU(built, h.mesh.Tris, occ, true, floor))
 	}
 }
 
-// orthoIoU is how much a and b overlap seen orthographically along Z from in front, or from behind, each past the occluders occ, on a grid of a millimetre and a half.
-func orthoIoU(a, b, occ []Tri, back bool) float64 {
+// orthoIoU is how much a and b overlap above the height floor, seen orthographically along Z from in front, or from behind, each past the occluders occ, on a grid of a millimetre and a half.
+func orthoIoU(a, b, occ []Tri, back bool, floor float64) float64 {
 	const cell = 0.0015
 	x0, x1, y0, y1 := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
 	for _, ts := range [][]Tri{a, b} {
@@ -115,6 +117,7 @@ func orthoIoU(a, b, occ []Tri, back bool) float64 {
 			}
 		}
 	}
+	y0 = max(y0, floor)
 	if x1 <= x0 || y1 <= y0 {
 		return 0
 	}
