@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
@@ -20,8 +21,13 @@ type ClothReport struct {
 	Dropped int `json:"dropped"`
 	// Regions are the flat colours the clothing was redrawn in, with the triangles each covers.
 	Regions []ClothRegion `json:"regions"`
+	// SkinOnCloth counts the model's skin triangles showing through the clothing's folds that were given its colours.
+	SkinOnCloth int `json:"skinOnCloth"`
 	// Trim is the colour of the light trim lines.
 	Trim string `json:"trim"`
+	// labels holds each cloth part's triangles' regions, -1 where a triangle keeps its texture; swatches holds where in the atlas each region's flat colour is drawn alone, or nil.
+	labels   map[int][]int
+	swatches map[int][][]float32
 }
 
 // ClothRegion is one flat colour of the rebuilt clothing.
@@ -37,12 +43,10 @@ const (
 	clothRegions = 7
 	// clothIslandArea is the area below which a patch of one colour inside another is noise and takes its neighbours' colour.
 	clothIslandArea = 2.5e-3
-	// clothTrim draws the light trim lines read off the old texture.
-	clothTrim = true
 )
 
-// rebuildCloth rebuilds every cloth part in place. Pieces above neck, such as hair the reconstruction counted as clothing, keep their texture.
-func rebuildCloth(parts []mvPart, neck float64) *ClothReport {
+// rebuildCloth rebuilds every cloth part in place, in the concept views' colours when there are views. Pieces above neck, such as hair the reconstruction counted as clothing, keep their texture; the skirt lies between hips and knee.
+func rebuildCloth(parts []mvPart, views []*conceptView, neck, hips, knee float64) *ClothReport {
 	rep := &ClothReport{}
 	skin := srgbLab(skinColour(parts))
 	for i := range parts {
@@ -53,7 +57,7 @@ func rebuildCloth(parts []mvPart, neck float64) *ClothReport {
 		}
 		rep.Dropped += dropClothShards(mp)
 		smoothClothNormals(mp)
-		redrawCloth(mp, neck, skin, rep)
+		redrawCloth(parts, i, views, neck, hips, knee, skin, rep)
 	}
 	return rep
 }
@@ -153,8 +157,142 @@ func labDist(a, b clothLab) float64 {
 	return dl*dl + da*da + db*db
 }
 
-// redrawCloth labels each triangle with one of clothRegions flat colours, cleans the labels over the surface and draws a new texture: every texel its triangle's flat colour, or the trim colour where the old texel is a light line on a coloured region.
-func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
+// clothView is one concept view's z-buffer of the model's parts at the view's resolution: the cloth triangle each pixel shows, or -1 for another part or none.
+func clothView(parts []mvPart, ci int, tris [][3]int, cv *conceptView) []int32 {
+	depth := make([]float64, cv.w*cv.h)
+	id := make([]int32, cv.w*cv.h)
+	for i := range depth {
+		depth[i] = math.Inf(-1)
+		id[i] = -1
+	}
+	draw := func(a, b, c [3]float64, l int32) {
+		ax, ay, az := cv.fr.pixel(a, 1)
+		bx, by, bz := cv.fr.pixel(b, 1)
+		cx, cy, cz := cv.fr.pixel(c, 1)
+		area := (bx-ax)*(cy-ay) - (by-ay)*(cx-ax)
+		if math.Abs(area) < 1e-12 {
+			return
+		}
+		x0, x1 := max(int(math.Floor(min(ax, bx, cx))), 0), min(int(math.Ceil(max(ax, bx, cx))), cv.w-1)
+		y0, y1 := max(int(math.Floor(min(ay, by, cy))), 0), min(int(math.Ceil(max(ay, by, cy))), cv.h-1)
+		for y := y0; y <= y1; y++ {
+			py := float64(y) + 0.5
+			for x := x0; x <= x1; x++ {
+				px := float64(x) + 0.5
+				w0 := ((bx-px)*(cy-py) - (by-py)*(cx-px)) / area
+				w1 := ((cx-px)*(ay-py) - (cy-py)*(ax-px)) / area
+				w2 := 1 - w0 - w1
+				if w0 < 0 || w1 < 0 || w2 < 0 {
+					continue
+				}
+				if z := w0*az + w1*bz + w2*cz; z > depth[y*cv.w+x] {
+					depth[y*cv.w+x], id[y*cv.w+x] = z, l
+				}
+			}
+		}
+	}
+	for pi := range parts {
+		if pi == ci {
+			continue
+		}
+		mp := parts[pi]
+		forTris(mp, func(a, b, c int) { draw(mp.world[a], mp.world[b], mp.world[c], -1) })
+	}
+	cw := parts[ci].world
+	for ti, t := range tris {
+		draw(cw[t[0]], cw[t[1]], cw[t[2]], int32(ti))
+	}
+	return id
+}
+
+// clothViewColours reads each cloth triangle's colour off the concept views where it is the part nearest the camera and faces it: the median of those of its pixels that are foreground, not skin and not line art. seen counts the pixels, zero for a triangle no view shows.
+func clothViewColours(parts []mvPart, ci int, tris [][3]int, views []*conceptView) (col []clothLab, seen []int) {
+	w := parts[ci].world
+	samples := make([][]clothLab, len(tris))
+	for _, cv := range views {
+		id := clothView(parts, ci, tris, cv)
+		b := cv.img.Bounds()
+		for i, ti := range id {
+			if ti < 0 || !cv.fg.Bits[i] || cv.skin.Bits[i] {
+				continue
+			}
+			t := tris[ti]
+			n := cross3(sub3(w[t[1]], w[t[0]]), sub3(w[t[2]], w[t[0]]))
+			if l := math.Sqrt(dot3(n, n)); l == 0 || math.Abs(n[2])/l < 0.3 {
+				continue
+			}
+			r, g, bb, _ := cv.img.At(b.Min.X+i%cv.w, b.Min.Y+i/cv.w).RGBA()
+			c := srgbLab([3]float64{float64(r) / 65535, float64(g) / 65535, float64(bb) / 65535})
+			if c[0] < 0.5 {
+				continue
+			}
+			samples[ti] = append(samples[ti], c)
+		}
+	}
+	col = make([]clothLab, len(tris))
+	seen = make([]int, len(tris))
+	for ti, ss := range samples {
+		if len(ss) == 0 {
+			continue
+		}
+		var ls, as, bs []float64
+		for _, c := range ss {
+			ls, as, bs = append(ls, c[0]), append(as, c[1]), append(bs, c[2])
+		}
+		col[ti], seen[ti] = clothLab{medianOf(ls), medianOf(as), medianOf(bs)}, len(ss)
+	}
+	return col, seen
+}
+
+// Wave motif, in metres along the band and up from its lower edge: a line along the edge, a running wave above it and a curl at each crest, all one stroke wide.
+const (
+	waveLength = 0.05
+	waveBase   = 0.008
+	waveMid    = 0.028
+	waveAmp    = 0.009
+	waveStroke = 0.002
+	waveBand   = 0.05
+)
+
+// bandOut and bandIn are how far out from and in from the wave band's surface, and bandBelow how far below its ragged lower edge, a patch of another colour may lie and still be part of the band: further out than in, as the band's pleats stand out and the petticoat lies within it below the band. Above the band's edge, where no petticoat shows, its pleats reach bandPleat in; above the wave, up to bandTop, the tier above hangs outside, so the band reaches only bandIn out.
+const (
+	bandOut   = 0.06
+	bandIn    = 0.01
+	bandPleat = 0.03
+	bandBelow = 0.03
+	bandTop   = 0.1
+)
+
+// onWave reports whether band point (s, d), its arc length along the band and its height above the band's lower edge, lies on the wave motif.
+func onWave(s, d, length float64) bool {
+	if d < 0 || d > waveBand {
+		return false
+	}
+	if math.Abs(d-waveBase) < waveStroke {
+		return true
+	}
+	k := 2 * math.Pi / length
+	f := waveMid + waveAmp*math.Sin(k*s)
+	fp := waveAmp * k * math.Cos(k*s)
+	if math.Abs(d-f)/math.Sqrt(1+fp*fp) < waveStroke {
+		return true
+	}
+	// The curl: three quarters of a ring just past each crest, open where it meets the wave below.
+	ph := math.Mod(s, length)
+	if ph < 0 {
+		ph += length
+	}
+	const r = 0.006
+	dx, dy := ph-(length/4+r), d-(waveMid+waveAmp-r)
+	if math.Abs(math.Hypot(dx, dy)-r) < waveStroke {
+		return !(dx < 0 && dy < 0)
+	}
+	return false
+}
+
+// redrawCloth labels each triangle with one of clothRegions flat colours, cleans the labels over the surface and redraws the part's texels in them. With concept views the colours are the concept's, read where a view sees the clothing and carried over the surface to where none does; without, they are the reconstruction's own, its baked light evened out. Light trim lines on the coloured cloth above hips are kept from the old texture, and the most saturated colour below hips carries a drawn wave band along its lower edge. Every part that shared the old texture shares the new one, so the skin the body leaves on the clothing, mapped onto the clothing's texels, takes its colours.
+func redrawCloth(parts []mvPart, ci int, views []*conceptView, neck, hips, knee float64, skin clothLab, rep *ClothReport) {
+	mp := &parts[ci]
 	p := &mp.d.Parts[mp.pi]
 	m := &p.Mesh
 	src := p.Material.BaseColorTexture.Image
@@ -162,19 +300,8 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 	W, H := bnd.Dx(), bnd.Dy()
 	tris := clothTris(mp)
 	w := weldPoints(mp.world)
-	// Which triangle each texel belongs to, by rasterising the triangles in UV space.
-	owner := make([]int32, W*H)
-	for i := range owner {
-		owner[i] = -1
-	}
-	px := func(v math3d.Vec2) [2]float64 {
-		u := float64(v.X) - math.Floor(float64(v.X))
-		vv := float64(v.Y) - math.Floor(float64(v.Y))
-		return [2]float64{u * float64(W), vv * float64(H)}
-	}
-	texels := make([][]int, len(tris))
-	for ti, t := range tris {
-		// Wrap the triangle as a whole into the atlas, by its lowest corner, so one on the edge of the unit square stays in one piece.
+	// rast visits the texels of triangle t of part m with their barycentric weights, the triangle wrapped into the atlas as a whole by its lowest corner, so one on the edge of the unit square stays in one piece.
+	rast := func(m *render3d.Mesh, t [3]int, fn func(i int, l [3]float64)) {
 		uv := [3]math3d.Vec2{m.UVs[t[0]], m.UVs[t[1]], m.UVs[t[2]]}
 		fu := math.Floor(float64(min(uv[0].X, uv[1].X, uv[2].X)))
 		fv := math.Floor(float64(min(uv[0].Y, uv[1].Y, uv[2].Y)))
@@ -182,14 +309,14 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			return [2]float64{(float64(v.X) - fu) * float64(W), (float64(v.Y) - fv) * float64(H)}
 		}
 		a, b, c := raw(uv[0]), raw(uv[1]), raw(uv[2])
+		d := (b[1]-c[1])*(a[0]-c[0]) + (c[0]-b[0])*(a[1]-c[1])
+		if d == 0 {
+			return
+		}
 		x0 := int(math.Floor(math.Min(a[0], math.Min(b[0], c[0]))))
 		x1 := int(math.Ceil(math.Max(a[0], math.Max(b[0], c[0]))))
 		y0 := int(math.Floor(math.Min(a[1], math.Min(b[1], c[1]))))
 		y1 := int(math.Ceil(math.Max(a[1], math.Max(b[1], c[1]))))
-		d := (b[1]-c[1])*(a[0]-c[0]) + (c[0]-b[0])*(a[1]-c[1])
-		if d == 0 {
-			continue
-		}
 		for y := max(y0, 0); y <= min(y1, H-1); y++ {
 			for x := max(x0, 0); x <= min(x1, W-1); x++ {
 				fx, fy := float64(x)+0.5, float64(y)+0.5
@@ -198,9 +325,34 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 				if l0 < -1e-6 || l1 < -1e-6 || 1-l0-l1 < -1e-6 {
 					continue
 				}
-				owner[y*W+x] = int32(ti)
-				texels[ti] = append(texels[ti], y*W+x)
+				fn(y*W+x, [3]float64{l0, l1, 1 - l0 - l1})
 			}
+		}
+	}
+	// Which cloth triangle each texel belongs to.
+	owner := make([]int32, W*H)
+	for i := range owner {
+		owner[i] = -1
+	}
+	texels := make([][]int, len(tris))
+	for ti, t := range tris {
+		rast(m, t, func(i int, _ [3]float64) {
+			owner[i] = int32(ti)
+			texels[ti] = append(texels[ti], i)
+		})
+	}
+	// A triangle too small to cover a texel centre takes the one at its centre.
+	for ti, t := range tris {
+		if len(texels[ti]) > 0 {
+			continue
+		}
+		u := float64(m.UVs[t[0]].X+m.UVs[t[1]].X+m.UVs[t[2]].X) / 3
+		v := float64(m.UVs[t[0]].Y+m.UVs[t[1]].Y+m.UVs[t[2]].Y) / 3
+		x := min(max(int((u-math.Floor(u))*float64(W)), 0), W-1)
+		y := min(max(int((v-math.Floor(v))*float64(H)), 0), H-1)
+		if owner[y*W+x] < 0 {
+			owner[y*W+x] = int32(ti)
+			texels[ti] = append(texels[ti], y*W+x)
 		}
 	}
 	at := func(i int) clothLab {
@@ -227,32 +379,36 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			above[ti] = !low[u.find(w[t[0]])]
 		}
 	}
-	// Each triangle's colour: the median of its texels, or its centre's texel when it covers none.
-	col := make([]clothLab, len(tris))
+	// Each triangle's own colour: the median of its texels.
+	tex := make([]clothLab, len(tris))
 	area := make([]float64, len(tris))
+	centre := make([][3]float64, len(tris))
 	for ti, t := range tris {
 		area[ti] = triArea3(mp.world[t[0]], mp.world[t[1]], mp.world[t[2]])
-		if len(texels[ti]) == 0 {
-			c, _ := texelAt(*mp, t[0], t[1], t[2])
-			col[ti] = srgbLab(c)
-			continue
+		for k := 0; k < 3; k++ {
+			centre[ti][k] = (mp.world[t[0]][k] + mp.world[t[1]][k] + mp.world[t[2]][k]) / 3
 		}
 		var ls, as, bs []float64
 		for _, i := range texels[ti] {
 			c := at(i)
 			ls, as, bs = append(ls, c[0]), append(as, c[1]), append(bs, c[2])
 		}
-		col[ti] = clothLab{medianOf(ls), medianOf(as), medianOf(bs)}
+		if len(ls) > 0 {
+			tex[ti] = clothLab{medianOf(ls), medianOf(as), medianOf(bs)}
+		}
 	}
 	// Neighbouring triangles across welded edges.
 	edgeTris := map[[2]int][]int{}
+	edgeKey := func(t [3]int, k int) [2]int {
+		a, b := w[t[k]], w[t[(k+1)%3]]
+		if a > b {
+			a, b = b, a
+		}
+		return [2]int{a, b}
+	}
 	for ti, t := range tris {
 		for k := 0; k < 3; k++ {
-			a, b := w[t[k]], w[t[(k+1)%3]]
-			if a > b {
-				a, b = b, a
-			}
-			edgeTris[[2]int{a, b}] = append(edgeTris[[2]int{a, b}], ti)
+			edgeTris[edgeKey(t, k)] = append(edgeTris[edgeKey(t, k)], ti)
 		}
 	}
 	adj := make([][]int, len(tris))
@@ -265,18 +421,19 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			}
 		}
 	}
-	// Even out the baked light: each triangle's colour becomes the area-weighted mean over its neighbourhood, a few rings wide.
+	// The reconstruction's colours with the baked light evened out: each triangle's the area-weighted mean over its neighbourhood, a few rings wide. They are the trim's reference, and the colours themselves without views.
+	evened := slices.Clone(tex)
 	for it := 0; it < 3; it++ {
-		next := slices.Clone(col)
+		next := slices.Clone(evened)
 		for ti := range tris {
 			var sum clothLab
 			wt := 2 * area[ti]
 			for j := 0; j < 3; j++ {
-				sum[j] = wt * col[ti][j]
+				sum[j] = wt * evened[ti][j]
 			}
 			for _, n := range adj[ti] {
 				for j := 0; j < 3; j++ {
-					sum[j] += area[n] * col[n][j]
+					sum[j] += area[n] * evened[n][j]
 				}
 				wt += area[n]
 			}
@@ -284,15 +441,41 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 				next[ti] = clothLab{sum[0] / wt, sum[1] / wt, sum[2] / wt}
 			}
 		}
-		col = next
+		evened = next
 	}
-	// The flat colours: area-weighted k-means over the triangles below the neck, seeded by farthest points from the mean.
+	// The colours the regions are found in, and which triangles show them.
+	col := evened
+	known := make([]bool, len(tris))
+	for ti := range known {
+		known[ti] = !above[ti]
+	}
+	if len(views) > 0 {
+		vc, seen := clothViewColours(parts, ci, tris, views)
+		shown := 0.0
+		total := 0.0
+		for ti := range tris {
+			if !above[ti] {
+				total += area[ti]
+				if seen[ti] > 0 {
+					shown += area[ti]
+				}
+			}
+		}
+		// The views must see a fair part of the clothing to stand for it.
+		if shown > 0.2*total {
+			col = vc
+			for ti := range known {
+				known[ti] = !above[ti] && seen[ti] > 0
+			}
+		}
+	}
+	// The flat colours: area-weighted k-means over the known triangles, seeded by farthest points from the mean.
 	var cent []clothLab
 	{
 		var mean clothLab
 		tot := 0.0
 		for ti := range tris {
-			if above[ti] {
+			if !known[ti] {
 				continue
 			}
 			for k := 0; k < 3; k++ {
@@ -310,7 +493,7 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 		for len(cent) < clothRegions {
 			best, bi := -1.0, -1
 			for ti := range tris {
-				if above[ti] {
+				if !known[ti] {
 					continue
 				}
 				d := math.Inf(1)
@@ -340,7 +523,7 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 		wt := make([]float64, len(cent))
 		for ti := range tris {
 			label[ti] = nearest(col[ti])
-			if above[ti] {
+			if !known[ti] {
 				continue
 			}
 			k := label[ti]
@@ -355,11 +538,11 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			}
 		}
 	}
-	// Merge the colours that are not the design's: the near-neutral ones are white in light or shade and become the lightest of them, and those near the skin are the skin's colour baked onto the clothing and give way to their neighbours.
+	// Merge the colours that are not the design's: the near-neutral ones are white in light or shade and become the lightest of them, and those near the skin are the skin's colour on the clothing and give way to their neighbours, as the triangles no view shows take their neighbours' colours.
+	chroma := func(c clothLab) float64 { return math.Hypot(c[1], c[2]) }
 	{
-		chroma := func(c clothLab) float64 { return math.Hypot(c[1], c[2]) }
 		skinLike := func(c clothLab) bool { return math.Hypot(c[1]-skin[1], c[2]-skin[2]) < 0.035 && chroma(c) > 0.02 }
-		// Neutral is not blue-green and not warm: white, or white in the reconstruction's violet shade.
+		// Neutral is not blue-green and not warm: white, or white in violet shade.
 		neutral := func(c clothLab) bool { return c[1] > -0.006 && c[2] < 0.01 && !skinLike(c) }
 		white := -1
 		for k, c := range cent {
@@ -379,9 +562,13 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 		}
 		for ti := range label {
 			label[ti] = to[label[ti]]
+			if !known[ti] && !above[ti] {
+				label[ti] = -1
+			}
 		}
 		for changed := true; changed; {
 			changed = false
+			next := slices.Clone(label)
 			for ti := range label {
 				if label[ti] >= 0 {
 					continue
@@ -399,10 +586,11 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 					}
 				}
 				if best >= 0 {
-					label[ti] = best
+					next[ti] = best
 					changed = true
 				}
 			}
+			label = next
 		}
 		for ti := range label {
 			if label[ti] < 0 {
@@ -421,7 +609,7 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 				if to[b] != b {
 					continue
 				}
-				ca, cb := math.Hypot(cent[a][1], cent[a][2]), math.Hypot(cent[b][1], cent[b][2])
+				ca, cb := chroma(cent[a]), chroma(cent[b])
 				dh := math.Abs(math.Remainder(math.Atan2(cent[a][2], cent[a][1])-math.Atan2(cent[b][2], cent[b][1]), 2*math.Pi))
 				if ca > 0.02 && cb > 0.02 && dh < 0.2 && math.Abs(ca-cb) < 0.012 {
 					to[a] = b
@@ -430,9 +618,7 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			}
 		}
 		for ti := range label {
-			if label[ti] >= 0 {
-				label[ti] = to[label[ti]]
-			}
+			label[ti] = to[label[ti]]
 		}
 	}
 	// Smooth the labels: each triangle takes the colour its neighbourhood, itself counted twice, covers most of.
@@ -498,21 +684,11 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			}
 		}
 	}
-	// The trim: the lightest, least saturated flat colour, drawn as clean lines where a coloured region's texel is much lighter and paler than its triangle.
-	trim := 0
-	for k, c := range cent {
-		if c[0]-math.Hypot(c[1], c[2])*2 > cent[trim][0]-math.Hypot(cent[trim][1], cent[trim][2])*2 {
-			trim = k
-		}
-	}
-	// Trim is drawn on the blue-green colours alone, and not the palest, the collar's, sash's and bands', whose light lines are design; on white or pale cloth it would be baked light.
-	trimLab := cent[trim]
-	trimLab[0] = math.Min(0.98, trimLab[0]+0.03)
-	// Each region is drawn in its lit colour, the lighter of its triangles' own colours, not the mean the baked shade pulls down.
+	// Each region is drawn in its lit colour, the lighter of its known triangles' colours, not the mean the shade pulls down.
 	{
 		ls := make([][]float64, len(cent))
 		for ti := range tris {
-			if !above[ti] {
+			if known[ti] {
 				ls[label[ti]] = append(ls[label[ti]], col[ti][0])
 			}
 		}
@@ -523,95 +699,353 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			}
 		}
 	}
+	// The trim is the lightest, least saturated colour in use.
+	trim := -1
+	for k, c := range cent {
+		if !slices.Contains(label, k) {
+			continue
+		}
+		if trim < 0 || c[0]-chroma(c)*2 > cent[trim][0]-chroma(cent[trim])*2 {
+			trim = k
+		}
+	}
+	trimLab := cent[trim]
+	trimLab[0] = math.Min(0.98, trimLab[0]+0.03)
 	flat := make([]color.NRGBA, len(cent))
 	for k, c := range cent {
 		flat[k] = nrgba(labSRGB(c))
 	}
 	trimCol := nrgba(labSRGB(trimLab))
-	counts := make([]float64, len(cent))
+	// The wave band: the most saturated blue-green colour of the skirt, along its lower edge.
+	wave := -1
 	for ti := range tris {
-		if !above[ti] {
-			counts[label[ti]] += area[ti]
+		k := label[ti]
+		if centre[ti][1] < hips && centre[ti][1] > knee && cent[k][1] < -0.006 && (wave < 0 || chroma(cent[k]) > chroma(cent[wave])) {
+			wave = k
 		}
 	}
-	bg := 0
-	for k := range counts {
-		if counts[k] > counts[bg] {
-			bg = k
+	inBand := func(ti int) bool {
+		return wave >= 0 && label[ti] == wave && centre[ti][1] < hips && centre[ti][1] > knee
+	}
+	// The band's lower edge as a height at each angle round the body: the lowest of its lower boundary in each sector, filled across sectors without one and smoothed round the body, so the band's strokes run level rather than along the triangles' steps. A band point's height above the edge is its own height less the edge's at its angle.
+	height := map[int]float64{}
+	ang := map[int]float64{}
+	waveLen := waveLength
+	circ := 0.0
+	{
+		const bins = 90
+		// Two rounds: the band grows over its ragged patches from the first round's edge, then the edge is found again on the whole band.
+		for round := 0; round < 2 && wave >= 0; round++ {
+			var lower []int
+			seen := map[int]bool{}
+			for ti, t := range tris {
+				if !inBand(ti) {
+					continue
+				}
+				for k := 0; k < 3; k++ {
+					e := edgeKey(t, k)
+					low := len(edgeTris[e]) == 1
+					for _, o := range edgeTris[e] {
+						if o != ti && !inBand(o) && centre[o][1] < centre[ti][1] {
+							low = true
+						}
+					}
+					for _, v := range e {
+						if low && !seen[v] {
+							seen[v] = true
+							lower = append(lower, v)
+						}
+					}
+				}
+			}
+			if len(lower) == 0 {
+				wave = -1
+			} else {
+				var axis [2]float64
+				for _, v := range lower {
+					axis[0] += mp.world[v][0] / float64(len(lower))
+					axis[1] += mp.world[v][2] / float64(len(lower))
+				}
+				theta := func(p [3]float64) float64 { return math.Atan2(p[0]-axis[0], p[2]-axis[1]) }
+				bin := func(a float64) int { return min(int((a+math.Pi)/(2*math.Pi)*bins), bins-1) }
+				edge := make([]float64, bins)
+				for i := range edge {
+					edge[i] = math.NaN()
+				}
+				radius := 0.0
+				for _, v := range lower {
+					q := mp.world[v]
+					radius += math.Hypot(q[0]-axis[0], q[2]-axis[1]) / float64(len(lower))
+					if b := bin(theta(q)); math.IsNaN(edge[b]) || q[1] < edge[b] {
+						edge[b] = q[1]
+					}
+				}
+				// Fill each empty sector from the nearest filled ones either side.
+				filled := slices.Clone(edge)
+				for i := range filled {
+					if !math.IsNaN(edge[i]) {
+						continue
+					}
+					var lv, rv float64
+					ld, rd := 0, 0
+					for d := 1; d < bins; d++ {
+						if v := edge[(i-d+bins)%bins]; !math.IsNaN(v) {
+							lv, ld = v, d
+							break
+						}
+					}
+					for d := 1; d < bins; d++ {
+						if v := edge[(i+d)%bins]; !math.IsNaN(v) {
+							rv, rd = v, d
+							break
+						}
+					}
+					filled[i] = (lv*float64(rd) + rv*float64(ld)) / float64(ld+rd)
+				}
+				// A running median takes out single sectors whose lowest point is a stray fold, then a running mean smooths the rest.
+				med := make([]float64, bins)
+				for i := range med {
+					var win []float64
+					for d := -2; d <= 2; d++ {
+						win = append(win, filled[(i+d+bins)%bins])
+					}
+					med[i] = medianOf(win)
+				}
+				for i := range edge {
+					sum := 0.0
+					for d := -3; d <= 3; d++ {
+						sum += med[(i+d+bins)%bins]
+					}
+					edge[i] = sum / 7
+				}
+				edgeAt := func(a float64) float64 {
+					f := (a + math.Pi) / (2 * math.Pi) * bins
+					i := int(math.Floor(f))
+					t := f - float64(i)
+					return edge[(i%bins+bins)%bins]*(1-t) + edge[((i+1)%bins+bins)%bins]*t
+				}
+				if round == 0 {
+					// The band is whole: the projection leaves patches of the concept's white strokes in it, ragged along the edge. Each patch lying on the band's surface, within its height and as far out from the axis as the band at its angle, joins it, growing from the band outward.
+					rads := make([][]float64, bins)
+					rad := func(p [3]float64) float64 { return math.Hypot(p[0]-axis[0], p[2]-axis[1]) }
+					hOf := func(ti int) float64 { return centre[ti][1] - edgeAt(theta(centre[ti])) }
+					for ti := range tris {
+						if inBand(ti) {
+							if h := hOf(ti); h >= 0 && h <= waveBand {
+								b := bin(theta(centre[ti]))
+								rads[b] = append(rads[b], rad(centre[ti]))
+							}
+						}
+					}
+					bandR := make([]float64, bins)
+					for i := range bandR {
+						bandR[i] = math.NaN()
+						if len(rads[i]) > 0 {
+							bandR[i] = medianOf(rads[i])
+						}
+					}
+					for pass := 0; pass < 200; pass++ {
+						var grow []int
+						for ti := range tris {
+							if label[ti] == wave || above[ti] || centre[ti][1] >= hips || centre[ti][1] <= knee {
+								continue
+							}
+							h := hOf(ti)
+							if h < -bandBelow || h > bandTop {
+								continue
+							}
+							in, out := bandIn, bandOut
+							if h >= 0 {
+								in = bandPleat
+							}
+							if h > waveBand {
+								out = bandIn
+							}
+							r := bandR[bin(theta(centre[ti]))]
+							if dr := rad(centre[ti]) - r; math.IsNaN(r) || dr > out || dr < -in {
+								continue
+							}
+							for _, o := range adj[ti] {
+								if label[o] == wave {
+									grow = append(grow, ti)
+									break
+								}
+							}
+						}
+						if len(grow) == 0 {
+							break
+						}
+						for _, ti := range grow {
+							label[ti] = wave
+						}
+					}
+					continue
+				}
+				for ti, t := range tris {
+					if !inBand(ti) {
+						continue
+					}
+					for _, v := range t {
+						a := theta(mp.world[v])
+						height[w[v]] = mp.world[v][1] - edgeAt(a)
+						ang[w[v]] = a * radius
+					}
+				}
+				// A whole number of waves round the body, so the band closes on itself.
+				circ = 2 * math.Pi * radius
+				waveLen = circ / math.Max(1, math.Round(circ/waveLength))
+			}
 		}
 	}
+	// Draw: the old texture stays under every part that shares it but the clothing's texels.
 	out := image.NewNRGBA(image.Rect(0, 0, W, H))
-	for i := 0; i < W*H; i++ {
-		c := flat[bg]
-		out.Pix[4*i], out.Pix[4*i+1], out.Pix[4*i+2], out.Pix[4*i+3] = c.R, c.G, c.B, 255
+	for y := 0; y < H; y++ {
+		for x := 0; x < W; x++ {
+			r, g, b, a := src.At(bnd.Min.X+x, bnd.Min.Y+y).RGBA()
+			i := 4 * (y*W + x)
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = uint8(r>>8), uint8(g>>8), uint8(b>>8), uint8(a>>8)
+		}
 	}
-	for ti, t := range tris {
-		if len(texels[ti]) > 0 || above[ti] {
+	occupied := make([]bool, W*H)
+	for pi := range parts {
+		q := &parts[pi].d.Parts[parts[pi].pi]
+		if pi == ci || q.Material.BaseColorTexture == nil || q.Material.BaseColorTexture.Image != src || len(q.Mesh.UVs) != len(q.Mesh.Positions) {
 			continue
 		}
-		u := (m.UVs[t[0]].X + m.UVs[t[1]].X + m.UVs[t[2]].X) / 3
-		v := (m.UVs[t[0]].Y + m.UVs[t[1]].Y + m.UVs[t[2]].Y) / 3
-		c := px(math3d.Vec2{X: u, Y: v})
-		x, y := min(max(int(c[0]), 0), W-1), min(max(int(c[1]), 0), H-1)
-		if owner[y*W+x] < 0 {
-			owner[y*W+x] = int32(ti)
-			texels[ti] = append(texels[ti], y*W+x)
-		}
+		forTris(parts[pi], func(a, b, c int) {
+			rast(&q.Mesh, [3]int{a, b, c}, func(i int, _ [3]float64) { occupied[i] = true })
+		})
 	}
 	filled := make([]bool, W*H)
 	isTrim := make([]bool, W*H)
-	for ti := range tris {
+	drawn := make([]bool, W*H)
+	for ti, t := range tris {
 		if above[ti] {
 			for _, i := range texels[ti] {
-				r, g, b, a := src.At(bnd.Min.X+i%W, bnd.Min.Y+i/W).RGBA()
-				out.Pix[4*i], out.Pix[4*i+1], out.Pix[4*i+2], out.Pix[4*i+3] = uint8(r>>8), uint8(g>>8), uint8(b>>8), uint8(a>>8)
 				filled[i] = true
 			}
 			continue
 		}
 		k := label[ti]
-		ref := col[ti]
-		coloured := cent[k][1] < -0.006 && math.Hypot(cent[k][1], cent[k][2]) > 0.025 && cent[k][0] < 0.82
+		c := flat[k]
 		for _, i := range texels[ti] {
-			c := flat[k]
-			if coloured && clothTrim {
-				t := at(i)
-				if t[0] > ref[0]+0.08 && math.Hypot(t[1], t[2]) < 0.6*math.Hypot(ref[1], ref[2]) {
-					isTrim[i] = true
-				}
-			}
 			out.Pix[4*i], out.Pix[4*i+1], out.Pix[4*i+2], out.Pix[4*i+3] = c.R, c.G, c.B, 255
 			filled[i] = true
 		}
-	}
-	// Clean the trim: a trim texel stays when at least two of its neighbours are trim too, so thin lines stay and specks go.
-	for i := range isTrim {
-		if owner[i] < 0 || above[owner[i]] {
-			continue
-		}
-		x, y := i%W, i/W
-		n, t := 0, 0
-		for dy := -1; dy <= 1; dy++ {
-			for dx := -1; dx <= 1; dx++ {
-				xx, yy := x+dx, y+dy
-				if xx < 0 || yy < 0 || xx >= W || yy >= H || owner[yy*W+xx] < 0 {
-					continue
+		switch {
+		case inBand(ti):
+			hs := [3]float64{}
+			ok := true
+			for j, v := range t {
+				h, has := height[w[v]]
+				if !has {
+					ok = false
+					break
 				}
-				n++
-				if isTrim[yy*W+xx] {
-					t++
+				hs[j] = h
+			}
+			if !ok {
+				continue
+			}
+			a0 := ang[w[t[0]]]
+			ss := [3]float64{a0, ang[w[t[1]]], ang[w[t[2]]]}
+			// Unwrap the arc across the back seam.
+			for j := 1; j < 3; j++ {
+				if ss[j]-a0 > circ/2 {
+					ss[j] -= circ
+				} else if a0-ss[j] > circ/2 {
+					ss[j] += circ
+				}
+			}
+			rast(m, t, func(i int, l [3]float64) {
+				s := l[0]*ss[0] + l[1]*ss[1] + l[2]*ss[2]
+				d := l[0]*hs[0] + l[1]*hs[1] + l[2]*hs[2]
+				if owner[i] == int32(ti) && onWave(s, d, waveLen) {
+					drawn[i] = true
+				}
+			})
+		case centre[ti][1] >= hips && cent[k][1] < -0.006 && chroma(cent[k]) > 0.025 && cent[k][0] < 0.82:
+			ref := evened[ti]
+			for _, i := range texels[ti] {
+				if t := at(i); t[0] > ref[0]+0.08 && chroma(t) < 0.6*chroma(ref) {
+					isTrim[i] = true
 				}
 			}
 		}
-		if isTrim[i] && t >= 3 {
+	}
+	// Clean the old texture's trim: a trim texel stays when at least two of its neighbours are trim too, so thin lines stay and specks go.
+	for i := range isTrim {
+		if !isTrim[i] {
+			continue
+		}
+		x, y := i%W, i/W
+		n := 0
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				xx, yy := x+dx, y+dy
+				if xx >= 0 && yy >= 0 && xx < W && yy < H && isTrim[yy*W+xx] {
+					n++
+				}
+			}
+		}
+		if n >= 3 {
+			drawn[i] = true
+		}
+	}
+	for i, d := range drawn {
+		if d {
 			out.Pix[4*i], out.Pix[4*i+1], out.Pix[4*i+2] = trimCol.R, trimCol.G, trimCol.B
 		}
 	}
-	// Bleed the charts' edges outward so filtering never reaches the empty atlas.
+	// A swatch of each region's colour in a free block of the atlas, side by side, for the skin kept on the clothing to read as one flat colour.
+	const sw = 16
+	var free []int
+	for by := 0; by+sw <= H && len(free) < len(cent); by += sw {
+		for bx := 0; bx+sw <= W && len(free) < len(cent); bx += sw {
+			ok := true
+			for y := by - 2; y < by+sw+2 && ok; y++ {
+				for x := bx - 2; x < bx+sw+2; x++ {
+					if x >= 0 && y >= 0 && x < W && y < H && (filled[y*W+x] || occupied[y*W+x]) {
+						ok = false
+						break
+					}
+				}
+			}
+			if ok {
+				free = append(free, by*W+bx)
+			}
+		}
+	}
+	swatch := make([][]float32, len(cent))
+	if len(free) == len(cent) {
+		for k, b := range free {
+			bx, by := b%W, b/W
+			for y := by; y < by+sw; y++ {
+				for x := bx; x < bx+sw; x++ {
+					i := y*W + x
+					out.Pix[4*i], out.Pix[4*i+1], out.Pix[4*i+2], out.Pix[4*i+3] = flat[k].R, flat[k].G, flat[k].B, 255
+					filled[i] = true
+				}
+			}
+			swatch[k] = []float32{(float32(bx) + sw/2) / float32(W), (float32(by) + sw/2) / float32(H)}
+		}
+	}
+	labs := make([]int, len(tris))
+	for ti := range tris {
+		labs[ti] = label[ti]
+		if above[ti] {
+			labs[ti] = -1
+		}
+	}
+	if rep.labels == nil {
+		rep.labels, rep.swatches = map[int][]int{}, map[int][][]float32{}
+	}
+	rep.labels[ci], rep.swatches[ci] = labs, swatch
+	// Bleed the clothing's charts outward into texels no part uses, so filtering never reaches the old colours.
 	for pass := 0; pass < 4; pass++ {
 		var grow []int
 		for i := range filled {
-			if filled[i] {
+			if filled[i] || occupied[i] {
 				continue
 			}
 			x, y := i%W, i/W
@@ -629,9 +1063,14 @@ func redrawCloth(mp *mvPart, neck float64, skin clothLab, rep *ClothReport) {
 			filled[i] = true
 		}
 	}
-	tex := *p.Material.BaseColorTexture
-	tex = scenemodel.Texture{Name: tex.Name + "_cel", Image: out, Sampler: tex.Sampler, Mipmaps: tex.Mipmaps}
-	p.Material.BaseColorTexture = &tex
+	old := p.Material.BaseColorTexture
+	nt := &scenemodel.Texture{Name: old.Name + "_cel", Image: out, Sampler: old.Sampler, Mipmaps: old.Mipmaps}
+	for pi := range parts {
+		q := &parts[pi].d.Parts[parts[pi].pi]
+		if q.Material.BaseColorTexture != nil && q.Material.BaseColorTexture.Image == src {
+			q.Material.BaseColorTexture = nt
+		}
+	}
 	ntris := make([]int, len(cent))
 	for ti := range tris {
 		if !above[ti] {
@@ -654,4 +1093,129 @@ func medianOf(v []float64) float64 {
 	s := slices.Clone(v)
 	sort.Float64s(s)
 	return s[len(s)/2]
+}
+
+// keptCover is how far out from the skin kept on the clothing the clothing covering it may lie.
+const keptCover = 0.08
+
+// clothSpill is how near the clothing the model's skin below hips lies when it shows through the clothing's folds rather than being a leg, as the generated thighs between a petticoat's pleats do.
+const clothSpill = 0.015
+
+// keepUnderCloth marks the model's skin below hips within clothSpill of the clothing, that the body does not replace, as kept on the clothing, so it takes the clothing's colours as the skin left on the clothing does. It returns how many triangles it marked.
+func keepUnderCloth(parts []mvPart, replaced, kept [][]bool, hips float64) int {
+	var tris [][3][3]float64
+	for _, mp := range parts {
+		if mp.kind == "cloth" {
+			forTris(mp, func(a, b, c int) { tris = append(tris, [3][3]float64{mp.world[a], mp.world[b], mp.world[c]}) })
+		}
+	}
+	if len(tris) == 0 {
+		return 0
+	}
+	bvh := newSurfaceBVH(tris)
+	n := 0
+	for pi, mp := range parts {
+		if mp.kind != "skin" || kept[pi] == nil {
+			continue
+		}
+		t := 0
+		forTris(mp, func(a, b, c int) {
+			i := t
+			t++
+			if replaced[pi][i] || kept[pi][i] {
+				return
+			}
+			var p [3]float64
+			for k := 0; k < 3; k++ {
+				p[k] = (mp.world[a][k] + mp.world[b][k] + mp.world[c][k]) / 3
+			}
+			if p[1] > hips {
+				return
+			}
+			if _, d := bvh.closest(p, nil); d < clothSpill {
+				kept[pi][i] = true
+				n++
+			}
+		})
+	}
+	return n
+}
+
+// paintKept gives the skin kept on the clothing the swatch of the region of the clothing that covers it, the first met going out from the body's axis or else the nearest, so each kept triangle is one flat colour instead of sampling the atlas across charts. It returns the kept triangles it could not paint so, for recolourKept.
+func (r *ClothReport) paintKept(parts []mvPart, kept [][]bool) [][]bool {
+	type ref struct{ pi, ti int }
+	var tris [][3][3]float64
+	var refs []ref
+	var axis [2]float64
+	nv := 0
+	for pi, mp := range parts {
+		if mp.kind != "cloth" || r.labels[pi] == nil {
+			continue
+		}
+		ti := 0
+		forTris(mp, func(a, b, c int) {
+			tris = append(tris, [3][3]float64{mp.world[a], mp.world[b], mp.world[c]})
+			refs = append(refs, ref{pi, ti})
+			ti++
+		})
+		for _, p := range mp.world {
+			axis[0], axis[1] = axis[0]+p[0], axis[1]+p[2]
+			nv++
+		}
+	}
+	if len(tris) == 0 {
+		return kept
+	}
+	axis[0], axis[1] = axis[0]/float64(nv), axis[1]/float64(nv)
+	bvh := newSurfaceBVH(tris)
+	swatchOf := func(ti int32) []float32 {
+		if ti < 0 {
+			return nil
+		}
+		rf := refs[ti]
+		if l := r.labels[rf.pi][rf.ti]; l >= 0 {
+			return r.swatches[rf.pi][l]
+		}
+		return nil
+	}
+	rest := make([][]bool, len(kept))
+	for pi, mp := range parts {
+		m := &mp.d.Parts[mp.pi].Mesh
+		if kept[pi] == nil || len(m.UVs) != len(mp.world) {
+			continue
+		}
+		rest[pi] = make([]bool, len(kept[pi]))
+		t := 0
+		forTris(mp, func(a, b, c int) {
+			i := t
+			t++
+			if !kept[pi][i] {
+				return
+			}
+			o := scale3(add3(add3(mp.world[a], mp.world[b]), mp.world[c]), 1.0/3)
+			d := [3]float64{o[0] - axis[0], 0, o[2] - axis[1]}
+			hit, best := int32(-1), keptCover
+			if l := vec3Len(d); l > 0 {
+				d = scale3(d, 1/l)
+				bvh.walk(o, d, 0, keptCover, func(ti int32) bool {
+					if h, ok := rayTri(o, d, &bvh.tris[ti]); ok && h > 0 && h < best {
+						hit, best = ti, h
+					}
+					return true
+				})
+			}
+			if hit < 0 {
+				hit, _ = bvh.closest(o, nil)
+			}
+			uv := swatchOf(hit)
+			if uv == nil {
+				rest[pi][i] = true
+				return
+			}
+			for _, v := range [3]int{a, b, c} {
+				m.UVs[v] = math3d.Vec2{X: uv[0], Y: uv[1]}
+			}
+		})
+	}
+	return rest
 }
