@@ -464,17 +464,24 @@ func rayHit(o, dir V3, maxD float64, tris func(fn func(a, b, c V3))) float64 {
 
 // alongRay calls fn with each of the surface's triangles near the segment from o along dir for maxD.
 func (s *surface) alongRay(o, dir V3, maxD float64, fn func(a, b, c V3)) {
+	gridAlongRay(s.triGrid, o, dir, maxD, func(ti int32) {
+		t := s.tris[ti]
+		fn(s.pos[t[0]], s.pos[t[1]], s.pos[t[2]])
+	})
+}
+
+// gridAlongRay calls fn once with each triangle grid holds in the cells near the segment from o along dir for maxD.
+func gridAlongRay(grid map[[3]int][]int32, o, dir V3, maxD float64, fn func(ti int32)) {
 	seen := map[int32]bool{}
 	for t := 0.0; t <= maxD+gridCell; t += gridCell / 2 {
 		c := cellOf(add(o, scale(dir, min(t, maxD))))
 		for i := c[0] - 1; i <= c[0]+1; i++ {
 			for j := c[1] - 1; j <= c[1]+1; j++ {
 				for k := c[2] - 1; k <= c[2]+1; k++ {
-					for _, ti := range s.triGrid[[3]int{i, j, k}] {
+					for _, ti := range grid[[3]int{i, j, k}] {
 						if !seen[ti] {
 							seen[ti] = true
-							tr := s.tris[ti]
-							fn(s.pos[tr[0]], s.pos[tr[1]], s.pos[tr[2]])
+							fn(ti)
 						}
 					}
 				}
