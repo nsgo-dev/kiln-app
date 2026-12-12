@@ -11,6 +11,9 @@ const chainJoints = 3
 // chainBlend is the share of a chain's hanging length over which a vertex's weight passes from one joint to the next.
 const chainBlend = 0.15
 
+// clumpSpan is the stretch of a clump its chain swings, by arc length from the crown.
+type clumpSpan struct{ s0, s1 float64 }
+
 // rig hangs a spring chain down each clump from where it leaves the scalp, at most MaxChains, neighbouring clumps of a kind sharing one past that, weights the clumps and the cap to the head and the chains, and fits the colliders the chains swing clear of.
 func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 	// groups[g] are the clumps one chain swings, in order round the head.
@@ -61,12 +64,11 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 		groups = slices.Delete(groups, best+1, best+2)
 	}
 	// Each chain runs down its group's longest clump.
-	type span struct{ s0, s1 float64 }
-	spans := make([]span, len(h.Clumps))
+	spans := make([]clumpSpan, len(h.Clumps))
 	for i := range h.Clumps {
 		c := &h.Clumps[i]
 		s0 := min(c.detach, 0.6*c.Length)
-		spans[i] = span{s0, c.Length}
+		spans[i] = clumpSpan{s0, c.Length}
 	}
 	for g, gr := range groups {
 		lead := gr.clumps[0]
@@ -128,7 +130,53 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 			c.Mesh.Bones[v], c.Mesh.Weights[v] = weight(c.Chain, f)
 		}
 	}
-	// The cap follows the clump over it at each angle, by height, so its lower edge swings with them.
+	if h.shell == nil {
+		// Over rebuilt hair the cap follows the clump nearest each of its points.
+		for v, p := range h.Cap.Pos {
+			best, bk, bd := -1, 0, math.Inf(1)
+			for i := range h.Clumps {
+				c := &h.Clumps[i]
+				if c.Kind == KindAhoge || c.Chain < 0 {
+					continue
+				}
+				for k := range c.spine {
+					if d := length(sub(c.spine[k], p)); d < bd {
+						best, bk, bd = i, k, d
+					}
+				}
+			}
+			if best < 0 {
+				continue
+			}
+			c := &h.Clumps[best]
+			sp0 := spans[best]
+			h.Cap.Bones[v], h.Cap.Weights[v] = weight(c.Chain, (c.arc[bk]-sp0.s0)/max(sp0.s1-sp0.s0, 1e-6))
+		}
+	} else {
+		h.weighCap(spans, weight)
+	}
+	h.Colliders = fitColliders(sp, scalp, headM)
+	h.shoulder = math.Inf(1)
+	for _, c := range h.Colliders {
+		if c.Bone == "Neck" {
+			h.neckR = c.Radius
+		}
+	}
+	for _, role := range []string{"LeftUpperArm", "RightUpperArm"} {
+		if p, ok := sp.Joints[role]; ok {
+			h.shoulder = min(h.shoulder, p[1])
+		}
+	}
+	if math.IsInf(h.shoulder, 1) {
+		h.shoulder = sp.Chin - 0.5*headM
+	}
+	if h.neckR == 0 {
+		h.neckR = 0.2 * headM
+	}
+}
+
+// weighCap weights the cap like the clump over it at each angle, by height, so its lower edge swings with them.
+func (h *Hair) weighCap(spans []clumpSpan, weight func(g int, f float64) ([2]int, [2]float64)) {
 	for v, p := range h.Cap.Pos {
 		th, y, _ := h.shell.polar(p)
 		best, bd := -1, math.Inf(1)
@@ -162,24 +210,6 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 		}
 		sp0 := spans[best]
 		h.Cap.Bones[v], h.Cap.Weights[v] = weight(c.Chain, (sArc-sp0.s0)/max(sp0.s1-sp0.s0, 1e-6))
-	}
-	h.Colliders = fitColliders(sp, scalp, headM)
-	h.shoulder = math.Inf(1)
-	for _, c := range h.Colliders {
-		if c.Bone == "Neck" {
-			h.neckR = c.Radius
-		}
-	}
-	for _, role := range []string{"LeftUpperArm", "RightUpperArm"} {
-		if p, ok := sp.Joints[role]; ok {
-			h.shoulder = min(h.shoulder, p[1])
-		}
-	}
-	if math.IsInf(h.shoulder, 1) {
-		h.shoulder = sp.Chin - 0.5*headM
-	}
-	if h.neckR == 0 {
-		h.neckR = 0.2 * headM
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"slices"
 	"strings"
 
@@ -41,6 +42,15 @@ var HairPartsKinds = map[string]hairgen.Kind{"ahoge": hairgen.KindAhoge, "fringe
 
 // AddHairParts replaces the model's hair with the parts design's: anime clumps swept over the face parts' head template from the concept's front and back views, one per tip of the views' hair, over a darker cap, with a spring chain Hair<n>_0 to _2 under the Head joint down each, within the 128 joints NSGo Game skins with, and the hairpin the front view wears. It needs AddFaceParts to have run on b, with face its report; kinds are the clump kinds to build, all when nil. It returns the looks of the materials it adds, by material ID, and the colliders the springs should keep the chains off.
 func AddHairParts(b *scenemodel.Built, front, back image.Image, face *FacePartsReport, kinds []string) (*HairPartsReport, map[uint32]ToonLook, error) {
+	return addHairParts(b, front, back, face, kinds, false)
+}
+
+// AddHairFromMesh replaces the model's hair with clean anime clumps rebuilt from it, as hairgen.FromMesh does, so the hair keeps the generated model's design: the clumps follow its locks, with the cap, chains, colliders and hairpin AddHairParts gives. Only the model's hair part goes. It needs AddFaceParts to have run on b, with face its report.
+func AddHairFromMesh(b *scenemodel.Built, front, back image.Image, face *FacePartsReport, kinds []string) (*HairPartsReport, map[uint32]ToonLook, error) {
+	return addHairParts(b, front, back, face, kinds, true)
+}
+
+func addHairParts(b *scenemodel.Built, front, back image.Image, face *FacePartsReport, kinds []string, fromMesh bool) (*HairPartsReport, map[uint32]ToonLook, error) {
 	if face == nil {
 		return nil, nil, errors.New("hair parts: the face parts must be built first")
 	}
@@ -113,7 +123,17 @@ func AddHairParts(b *scenemodel.Built, front, back image.Image, face *FacePartsR
 		Front: front, Back: back, Frame: hairgen.Frame{A: face.Frame}, Chin: face.Chin, Eyes: (face.EyeRight[1] + face.EyeLeft[1]) / 2, Hairline: face.Hairline,
 		Scalp: scalp, Body: body, Kinds: ks, MaxChains: max(free/3, 0), Joints: joints,
 	}
-	hair, err := hairgen.Build(spec)
+	build := hairgen.Build
+	if fromMesh {
+		if hairIdx < 0 {
+			return nil, nil, errors.New("hair parts: the model has no hair part to rebuild")
+		}
+		dp := m.parts[hairIdx]
+		p := &dp.d.Parts[dp.pi]
+		spec.Mesh = &hairgen.MeshHair{Tris: worldTris(p, m.world[hairIdx]), Colors: partCornerColors(p)}
+		build = hairgen.FromMesh
+	}
+	hair, err := build(spec)
 	if err != nil {
 		return nil, nil, fmt.Errorf("hair parts: %w", err)
 	}
@@ -133,7 +153,8 @@ func AddHairParts(b *scenemodel.Built, front, back image.Image, face *FacePartsR
 	}
 	for k, dp := range m.parts {
 		p := &dp.d.Parts[dp.pi]
-		if k == hairIdx || strings.HasPrefix(p.Material.Name, facePartsName) || dp.d.Node != nil && isFacePartsName(dp.d.Node.Name) {
+		// Hair rebuilt from the model's own replaces its hair part alone.
+		if fromMesh || k == hairIdx || strings.HasPrefix(p.Material.Name, facePartsName) || dp.d.Node != nil && isFacePartsName(dp.d.Node.Name) {
 			continue
 		}
 		neck := ownBody && dp.d.Node != nil && dp.d.Node.Name != bodyName
@@ -184,6 +205,33 @@ func worldTris(p *scenemodel.Part, world [][3]float64) []hairgen.Tri {
 	out := make([]hairgen.Tri, 0, len(idx)/3)
 	for t := 0; t+2 < len(idx); t += 3 {
 		out = append(out, hairgen.Tri{world[idx[t]], world[idx[t+1]], world[idx[t+2]]})
+	}
+	return out
+}
+
+// partCornerColors are the sRGB base colours at the corners of p's triangles, its texture's nearest texel times its factor.
+func partCornerColors(p *scenemodel.Part) [][3]hairgen.RGB {
+	idx := p.Mesh.Indices
+	bc := p.Material.BaseColor
+	factor := hairgen.RGB{linearToSRGB(float64(bc.X)), linearToSRGB(float64(bc.Y)), linearToSRGB(float64(bc.Z))}
+	var img image.Image
+	if t := p.Material.BaseColorTexture; t != nil && t.Image != nil && len(p.Mesh.UVs) == len(p.Mesh.Positions) {
+		img = t.Image
+	}
+	color := func(v uint32) hairgen.RGB {
+		if img == nil {
+			return factor
+		}
+		bd := img.Bounds()
+		uv := p.Mesh.UVs[v]
+		u, w := float64(uv.X)-math.Floor(float64(uv.X)), float64(uv.Y)-math.Floor(float64(uv.Y))
+		x, y := min(int(u*float64(bd.Dx())), bd.Dx()-1), min(int(w*float64(bd.Dy())), bd.Dy()-1)
+		cr, cg, cb, _ := img.At(bd.Min.X+x, bd.Min.Y+y).RGBA()
+		return hairgen.RGB{factor[0] * float64(cr) / 0xffff, factor[1] * float64(cg) / 0xffff, factor[2] * float64(cb) / 0xffff}
+	}
+	out := make([][3]hairgen.RGB, 0, len(idx)/3)
+	for t := 0; t+2 < len(idx); t += 3 {
+		out = append(out, [3]hairgen.RGB{color(idx[t]), color(idx[t+1]), color(idx[t+2])})
 	}
 	return out
 }

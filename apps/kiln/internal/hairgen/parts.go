@@ -182,18 +182,26 @@ func buildPin(h *Hair, sp Spec, headM float64) (Mesh, int, bool) {
 	}
 	px := sp.Frame.Scale()
 	// Where on the hair: the shell's front point at the gem's place, off the clumps' surface.
-	s := h.shell
+	// Over hair FromMesh rebuilt there is no shell: the scalp stands in for it.
+	ax, az := h.scalp.ax, h.scalp.az
+	rho := func(th, y float64) float64 {
+		if h.shell != nil {
+			return h.shell.rhoAt(th, y)
+		}
+		v, _ := h.scalp.at(th, y)
+		return v
+	}
 	surf := func(x, y float64) (V3, V3) {
 		best, bd := 0.0, math.Inf(1)
 		for k := 0; k <= 720; k++ {
 			th := -math.Pi/2 + float64(k)/720*math.Pi
-			p := s.point(th, y, s.rhoAt(th, y))
+			p := h.scalp.point(th, y, rho(th, y))
 			if d := math.Abs(p[0] - x); d < bd {
 				best, bd = th, d
 			}
 		}
-		p := s.point(best, y, s.rhoAt(best, y))
-		n := norm(V3{p[0] - s.ax, 0, p[2] - s.az})
+		p := h.scalp.point(best, y, rho(best, y))
+		n := norm(V3{p[0] - ax, 0, p[2] - az})
 		return p, n
 	}
 	_ = surf
@@ -227,7 +235,7 @@ func buildPin(h *Hair, sp Spec, headM float64) (Mesh, int, bool) {
 			return p, n
 		}
 		p := V3{x, y, best}
-		return p, norm(V3{p[0] - s.ax, 0, p[2] - s.az})
+		return p, norm(V3{p[0] - ax, 0, p[2] - az})
 	}
 	out := 0.004 * headM
 	var m Mesh
