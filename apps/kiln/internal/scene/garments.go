@@ -365,7 +365,10 @@ func addOutfit(b *scenemodel.Built, host *scenemodel.Drawable, pieces []garment.
 					return fmt.Errorf("template body: the rig has no %s joint for the %s", gm.Bone, pt.Name)
 				}
 			}
-			if gm.Bind == garment.BindBlend {
+			if gm.Bind == garment.BindBlend || gm.Bind == garment.BindTransferLimb {
+				if bone, hasBone = byName[gm.Bone]; !hasBone {
+					return fmt.Errorf("template body: the rig has no %s joint for the %s", gm.Bone, pt.Name)
+				}
 				if parent, hasBone = byName[gm.Parent]; !hasBone {
 					return fmt.Errorf("template body: the rig has no %s joint for the %s", gm.Parent, pt.Name)
 				}
@@ -416,6 +419,23 @@ func addOutfit(b *scenemodel.Built, host *scenemodel.Drawable, pieces []garment.
 						}
 					}
 					j, w = top4Joints(cw)
+				case garment.BindTransferLimb:
+					_, bw := surf.at(p)
+					sum := 0.0
+					for jt, x := range bw {
+						if !armJoint[jt] && jt != parent {
+							delete(bw, jt)
+							continue
+						}
+						sum += x
+					}
+					// Where the body is the torso's, the sleeve's own share of the arm and the shoulder makes up the rest.
+					h := gm.Hang[v]
+					if sum < 1 {
+						bw[bone] += (1 - sum) * h
+						bw[parent] += (1 - sum) * (1 - h)
+					}
+					j, w = top4Joints(bw)
 				case garment.BindTransfer:
 					_, bw := surf.at(p)
 					if len(bw) == 0 {

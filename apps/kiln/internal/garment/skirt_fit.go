@@ -48,7 +48,6 @@ func (f *fitter) measureSkirt(top float64, centre func(y float64) V3) *skirtFit 
 		}
 		raw = append(raw, ring)
 	}
-	dbg("skirt rows %d lowest cov %.2f top %.3f", len(raw), lowest.coverage(), top)
 	if len(raw) < 8 || lowest.coverage() < 0.5 {
 		return nil
 	}
@@ -166,7 +165,6 @@ func (s *skirtFit) fitTiers(tiers []Tier, H float64) []Tier {
 	}
 	slices.Sort(diff)
 	shift := clamp(diff[len(diff)*3/4], -0.03*H, 0.03*H)
-	dbg("skirt folds %d amp %.4f shift %.4f (raw %.4f) hem %v", s.folds, s.amp, shift, diff[len(diff)*3/4], []float64{s.hem[0], s.hem[45], s.hem[90], s.hem[135]})
 	for i := range tiers {
 		tiers[i].HemFront += shift
 		tiers[i].HemSide += shift
@@ -249,9 +247,6 @@ func (f *fitter) fitVolume(fit *skirtFit, shapes, opaque []*tierShape, top float
 			}
 			sm[j][i] = sum / n
 		}
-	}
-	for j := 0; j < rows; j += 8 {
-		dbg("scale y %.3f: %.2f %.2f %.2f %.2f", top-float64(j)*fitStep, sm[j][0], sm[j][45], sm[j][90], sm[j][135])
 	}
 	share := func(a, y float64) float64 {
 		j := clamp((top-y)/fitStep, 0, float64(rows-1))

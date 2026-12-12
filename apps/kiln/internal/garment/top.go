@@ -41,6 +41,10 @@ func (f *fitter) blouseRadius(y float64, d V3) (V3, float64) {
 	} else {
 		ease = lerp(blouseHemEase, blouseChestEase, smoothstep(hem, chest, y))
 	}
+	if f.ref != nil && y > chest-0.05 {
+		// Fitted to a reference the sleeves follow the arms' skin; the blouse keeps close under the armpits, leaving the sleeves room to swing past it.
+		ease *= lerp(1, 0.3, smoothstep(0.55, 0.95, math.Abs(d[0])))
+	}
 	r := s.radius(d)
 	c := s.C
 	if st := f.tubes[basebody.TubeTorso].Stations; y > st[len(st)-1].C[1] {
@@ -195,14 +199,20 @@ func (f *fitter) sleeve(k int) (Mesh, Mesh) {
 	cuffLo, cuffHi := end-0.35*f.m.Cuff, end+0.65*f.m.Cuff
 	start := keys[0]
 	const rows = 22
-	ring := func(s, extra float64, gather float64) ([]V3, [][2]float64) {
+	// inward, when above 0, is the share of the puff the sleeve's side toward the body gives up, so the puff stands out to the side and over the shoulder, clear of the torso the arm swings against.
+	ring := func(s, extra, gather, inward float64) ([]V3, [][2]float64) {
 		sec := stationsAt(st, keys, s)
+		in := norm(V3{f.axis[0] - sec.C[0], 0, f.axis[1] - sec.C[2]})
 		var row []V3
 		var uv [][2]float64
 		for i := range sleeveSegs {
 			th := 2 * math.Pi * float64(i) / sleeveSegs
 			d := add(scale(sec.U, math.Cos(th)), scale(sec.V, math.Sin(th)))
-			r := sec.radius(d) + extra + gather*math.Cos(float64(sleeveGathers)*th)
+			e := extra
+			if inward > 0 && extra > 0.008 {
+				e = 0.008 + (extra-0.008)*(1-inward*smoothstep(0, 0.8, dot(d, in)))
+			}
+			r := sec.radius(d) + e + gather*math.Cos(float64(sleeveGathers)*th)
 			row = append(row, add(sec.C, scale(d, r)))
 			uv = append(uv, [2]float64{float64(i) / sleeveSegs, 0})
 		}
@@ -227,7 +237,11 @@ func (f *fitter) sleeve(k int) (Mesh, Mesh) {
 			extra = lerp(extra, cuffEase-0.003, smoothstep(0.85, 1, u))
 		}
 		gather := 0.003 * (1 - bump) * smoothstep(0.1, 0.4, u)
-		row, uv := ring(s, extra, gather)
+		inward := 0.0
+		if f.ref != nil {
+			inward = 0.7
+		}
+		row, uv := ring(s, extra, gather, inward)
 		// The upper arm's share: the shoulder's inside the blouse, the arm's from just past the shoulder joint.
 		w := smoothstep(shoulder-0.02, shoulder+0.05, s)
 		hang := make([]float64, len(row))
@@ -256,7 +270,7 @@ func (f *fitter) sleeve(k int) (Mesh, Mesh) {
 		{cuffHi - 0.003, cuffEase + 0.003, 0.85}, {cuffHi, cuffEase, 0.92}, {cuffHi - 0.004, cuffEase - 0.005, 1},
 	}
 	for _, pr := range profile {
-		row, uv := ring(pr.s, pr.e, 0)
+		row, uv := ring(pr.s, pr.e, 0, 0)
 		for i := range uv {
 			uv[i][1] = pr.v
 		}

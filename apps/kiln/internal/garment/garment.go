@@ -43,6 +43,8 @@ const (
 	BindBlend
 	// BindTransfer takes each vertex's weights from the body's surface nearest it, the arms' included: the shell moves as the skin under it does, so layered shells over one place move alike and never cross each other or the body.
 	BindTransfer
+	// BindTransferLimb takes the body's weights nearest each vertex from the limb's bones and its shoulder alone, as a sleeve over the arm: where the body there is the torso's, it falls back on BindBlend's share of Mesh.Bone and Mesh.Parent by Mesh.Hang, so the sleeve never folds into itself where it lies against the chest.
+	BindTransferLimb
 )
 
 // transferred are the pieces a fit to a reference binds by BindTransfer: every piece lying on the body, so they follow the skin as the reference's clothing did, rather than riding rigid bones that cut through the skin and each other at the joints.
@@ -151,7 +153,16 @@ func Build(spec Spec) ([]Piece, error) {
 		}
 		if spec.Ref != nil && slices.Contains(transferred, name) {
 			for i := range parts {
-				parts[i].Mesh.Bind = BindTransfer
+				m := &parts[i].Mesh
+				// The blouse's body keeps the torso's weights alone: near the armpits the arms' would fold it into itself as they swing.
+				if parts[i].Name == "Blouse" {
+					continue
+				}
+				if m.Bind == BindBlend {
+					m.Bind = BindTransferLimb
+				} else {
+					m.Bind = BindTransfer
+				}
 			}
 		}
 		for i := range parts {
