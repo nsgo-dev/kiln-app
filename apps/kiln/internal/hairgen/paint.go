@@ -19,7 +19,7 @@ func mixRGB(a, b RGB, t float64) RGB {
 	return RGB{lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)}
 }
 
-// paint reads the hair's flat colours off the views and paints the texture: the lit colour, the light at the roots, the deeper colour the ends turn, and the darker colour of the hair's underside, each a median over a band of the views' hair by lightness or height, so the shading painted into the views drops out; and over them a soft broken streak of light round the crown, the angel ring, as anime hair is painted, since NSGo Game's toon shading draws no highlight (https://github.com/nsgo-dev/nsgo-game/issues/3914).
+// paint reads the hair's flat colours off the views and paints the texture: the lit colour, the light at the roots, the deeper colour the ends turn, and the darker colour of the hair's underside, each a median over a band of the views' hair by lightness or height, so the shading painted into the views drops out. The lit colour is taken from the light end of the views' hair, as the toon shading darkens it again on the shadow side; the angel ring is the toon shader's strand highlight, not paint.
 func (h *Hair) paint(sp Spec) {
 	var all []RGB
 	type rowed struct {
@@ -51,8 +51,8 @@ func (h *Hair) paint(sp Spec) {
 	band := func(cs []RGB, a, b float64) RGB {
 		return medianRGB(cs[int(a*float64(len(cs))):max(int(b*float64(len(cs))), int(a*float64(len(cs)))+1)])
 	}
-	h.Base = band(all, 0.55, 0.85)
-	h.Under = mixRGB(band(all, 0.12, 0.3), h.Base, 0.35)
+	h.Base = band(all, 0.62, 0.92)
+	h.Under = mixRGB(band(all, 0.3, 0.5), h.Base, 0.4)
 	var top, low []RGB
 	for _, r := range byRow {
 		if r.f < 0.2 {
@@ -79,14 +79,11 @@ func (h *Hair) paint(sp Spec) {
 	if len(low) > 20 {
 		tipc = band(low, 0.25, 0.6)
 	}
-	ring := mixRGB(h.Base, RGB{1, 1, 1}, 0.45)
 	img := image.NewRGBA(image.Rect(0, 0, texW, texH))
-	headM := 0.22
-	ringV := 0.5 * headM / vScale
 	for y := range texH {
 		v := (float64(y) + 0.5) / texH
 		outer := mixRGB(root, h.Base, smoothstep(0.05, 0.3, v))
-		outer = mixRGB(outer, tipc, 0.7*smoothstep(0.45, 1, v))
+		outer = mixRGB(outer, tipc, 0.45*smoothstep(0.45, 1, v))
 		under := mixRGB(h.Under, mixRGB(tipc, h.Under, 0.5), smoothstep(0.3, 0.9, v))
 		for x := range texW {
 			u := (float64(x) + 0.5) / texW
@@ -94,11 +91,7 @@ func (h *Hair) paint(sp Spec) {
 			if u < 0.5 {
 				uu := u / 0.5
 				// Each strand's edges darken toward the under colour, the shadow between locks.
-				c = mixRGB(outer, under, 0.55*(1-smoothstep(0, 0.12, math.Min(uu, 1-uu))))
-				// The ring: a soft, narrow streak of light across each strand, off its middle, so it breaks from lock to lock as it follows the head round.
-				if a := math.Exp(-math.Pow((v-ringV)/0.012, 2)) * smoothstep(0.15, 0.3, uu) * (1 - smoothstep(0.45, 0.62, uu)); a > 0.01 {
-					c = mixRGB(c, ring, 0.6*a)
-				}
+				c = mixRGB(outer, under, 0.4*(1-smoothstep(0, 0.12, math.Min(uu, 1-uu))))
 			} else {
 				c = under
 			}

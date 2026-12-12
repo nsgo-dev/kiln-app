@@ -116,6 +116,12 @@ const (
 	irisLift  = 0.0003
 )
 
+// headNStep is how many cells along each face's edge a finer head grid adds, up to maxHeadN.
+const (
+	headNStep = 6
+	maxHeadN  = 60
+)
+
 // NewKit builds the kit s describes.
 func NewKit(s KitSpec) (*Kit, error) {
 	f, fr := s.Face, s.Frame
@@ -177,7 +183,12 @@ func NewKit(s KitSpec) (*Kit, error) {
 	spec.FrontLow = max(lat(chin+0.04*(eyeY-chin))-0.05, -1.3)
 	spec.FrontHigh = min(lat(top), 1.2)
 	spec.FrontHalfAngle = 85 * math.Pi / 180
+	// Large eyes set close together, as anime eyes are, may leave no room between them on the default grid for their edge loops: the head is then built on a finer one.
 	h, err := basebody.NewHead(spec)
+	for n := basebody.DefaultHeadN + headNStep; errors.Is(err, basebody.ErrFeaturesTooClose) && n <= maxHeadN; n += headNStep {
+		spec.N = n
+		h, err = basebody.NewHead(spec)
+	}
 	if err != nil {
 		return nil, err
 	}

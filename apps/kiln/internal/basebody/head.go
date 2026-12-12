@@ -195,6 +195,9 @@ var mouthSpacing = []float64{0, 0.12, 0.28, 0.5, 0.75, 1}
 // lidRoll is how much of the margin's tuck into the socket each lid ring keeps.
 var lidRoll = []float64{1, 0.38, 0.1}
 
+// ErrFeaturesTooClose is NewHead's error when the eyes and the mouth lie too near each other on the front face's grid for their edge loops; a finer grid, a larger HeadSpec.N, has room for them.
+var ErrFeaturesTooClose = errors.New("basebody: the eyes and mouth are too close for their edge loops")
+
 // NewHead builds the head s describes.
 func NewHead(s HeadSpec) (*Head, error) {
 	if s.N == 0 {
@@ -246,7 +249,7 @@ func NewHead(s HeadSpec) (*Head, error) {
 		}
 		for _, q := range patches {
 			if p.i0 < q.i1 && q.i0 < p.i1 && p.j0 < q.j1 && q.j0 < p.j1 {
-				return fmt.Errorf("basebody: the eyes and mouth are too close for their edge loops (cells %d-%d x %d-%d and %d-%d x %d-%d)", p.i0, p.i1, p.j0, p.j1, q.i0, q.i1, q.j0, q.j1)
+				return fmt.Errorf("%w (cells %d-%d x %d-%d and %d-%d x %d-%d)", ErrFeaturesTooClose, p.i0, p.i1, p.j0, p.j1, q.i0, q.i1, q.j0, q.j1)
 			}
 		}
 		p.upper, p.lower = polyline(upper), polyline(lower)

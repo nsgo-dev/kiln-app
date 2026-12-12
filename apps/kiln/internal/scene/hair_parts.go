@@ -16,6 +16,16 @@ import (
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/hairgen"
 )
 
+// The built hair's angel ring: its strength, size and edge as the toon shader's strand highlight takes them, and how far toward white the hair's colour lifts in it.
+const (
+	hairRingStrength   = 0.4
+	hairRingSize       = 0.06
+	hairRingSmoothness = 0.03
+	hairRingLift       = 0.75
+	// hairShadeMin is the least share of the light the hair's shadow side keeps.
+	hairShadeMin = 0.55
+)
+
 // hairPartsName names the drawable AddHairParts adds, and prefixes its materials.
 const hairPartsName = "HairParts"
 
@@ -137,6 +147,7 @@ func addHairParts(b *scenemodel.Built, front, back image.Image, face *FacePartsR
 	if err != nil {
 		return nil, nil, fmt.Errorf("hair parts: %w", err)
 	}
+	recolourScalp(b, hair.Base)
 	rep := &HairPartsReport{Colliders: hair.Colliders, FaceLocks: []string{}}
 	for ci, ch := range hair.Chains {
 		if ch.Kind == hairgen.KindFringe || ch.Kind == hairgen.KindSide {
@@ -325,6 +336,26 @@ func addHairDrawable(b *scenemodel.Built, sk *scenemodel.Skin, head int, hair *h
 	o := *hairLook.Outline
 	o.Color = outlineColor([3]float32{float32(hair.Base[0]), float32(hair.Base[1]), float32(hair.Base[2])})
 	hairLook.Outline = &o
+	// The angel ring is the toon shader's strand highlight, in the hair's own colour lifted toward white, so it rings the crown and slides along the strands as the view moves.
+	var ring [3]float32
+	for i := range 3 {
+		ring[i] = srgbToLinear32(float32(1-(1-hair.Base[i])*(1-hairRingLift))) * hairRingStrength
+	}
+	hairLook.Toon.Specular = srgbHex(ring[0], ring[1], ring[2])
+	// The shadow side is the views' own shade of the hair, the under colour over the lit one, rather than the preset's violet, which turned pale aqua hair slate blue.
+	var shade [3]float32
+	for i := range 3 {
+		shade[i] = srgbToLinear32(float32(math.Max(hairShadeMin, math.Min(1, hair.Under[i]/math.Max(hair.Base[i], 1e-3)))))
+	}
+	sh := srgbHex(shade[0], shade[1], shade[2])
+	hairLook.Toon.ShadowColor = sh
+	if hairLook.Ramp != nil {
+		r := *hairLook.Ramp
+		r.Stops = slices.Clone(r.Stops)
+		r.Stops[0].Color = sh
+		hairLook.Ramp = &r
+	}
+	hairLook.Toon.SpecularSize, hairLook.Toon.SpecularSmoothness, hairLook.Toon.SpecularStrands = hairRingSize, hairRingSmoothness, true
 	pinLook := toonPresets[toonCloth]
 	pinLook.Part = "accessory"
 	po := *pinLook.Outline
@@ -444,5 +475,73 @@ func dropParts(b *scenemodel.Built, parts []drawablePart, ks []int) {
 		dp.d.Parts = slices.Delete(dp.d.Parts, dp.pi, dp.pi+1)
 		b.Meshes--
 		b.Materials--
+	}
+}
+
+// recolourScalp paints the head template's scalp, which the face parts painted the generated hair's colour, in base, the built hair's: between the strands at the parting and the hairline the scalp shows, and the generated hair's darker, greyer colour stood out there as a hard patch. Each texel keeps its share of hair over skin, read along the line from the skin's colour to the old hair's, the colour of the scalp's middle at the back.
+func recolourScalp(b *scenemodel.Built, base hairgen.RGB) {
+	var skin [3]float64
+	found := false
+	for _, d := range b.Drawables {
+		if isTemplateBody(d) && len(d.Parts) > 0 {
+			c := d.Parts[0].Material.BaseColor
+			skin = [3]float64{linearToSRGB(float64(c.X)), linearToSRGB(float64(c.Y)), linearToSRGB(float64(c.Z))}
+			found = true
+			break
+		}
+	}
+	done := map[*scenemodel.Texture]bool{}
+	for _, d := range b.Drawables {
+		for i := range d.Parts {
+			m := &d.Parts[i].Material
+			t := m.BaseColorTexture
+			if (m.Name != facePartsSkin && m.Name != facePartsSkinFront) || t == nil || t.Image == nil || done[t] {
+				continue
+			}
+			done[t] = true
+			src := t.Image
+			bd := src.Bounds()
+			at := func(x, y int) [3]float64 {
+				r, g, bb, _ := src.At(bd.Min.X+x, bd.Min.Y+y).RGBA()
+				return [3]float64{float64(r) / 65535, float64(g) / 65535, float64(bb) / 65535}
+			}
+			// The scalp's middle at the back, where the face parts paint the hair's colour alone.
+			old := at(bd.Dx()*5/8, bd.Dy()/8)
+			if !found {
+				skin = at(bd.Dx()/8, bd.Dy()*7/8)
+			}
+			axis := sub3(old, skin)
+			l2 := dot3(axis, axis)
+			if l2 < 1e-4 {
+				continue
+			}
+			out := image.NewNRGBA(image.Rect(0, 0, bd.Dx(), bd.Dy()))
+			for y := range bd.Dy() {
+				for x := range bd.Dx() {
+					c := at(x, y)
+					_, _, _, a := src.At(bd.Min.X+x, bd.Min.Y+y).RGBA()
+					k := math.Max(0, math.Min(1, dot3(sub3(c, skin), axis)/l2))
+					// Off the line between the two, such as the brows and lashes on the template, the texel is not scalp.
+					if off := sub3(c, add3(skin, scale3(axis, k))); dot3(off, off) > 0.002 {
+						k = 0
+					}
+					for ch := range 3 {
+						v := c[ch] + k*(base[ch]-old[ch])
+						out.Pix[out.PixOffset(x, y)+ch] = uint8(math.Round(255 * math.Max(0, math.Min(1, v))))
+					}
+					out.Pix[out.PixOffset(x, y)+3] = uint8(a >> 8)
+				}
+			}
+			nt := *t
+			nt.Image = out
+			done[&nt] = true
+			for _, d2 := range b.Drawables {
+				for j := range d2.Parts {
+					if d2.Parts[j].Material.BaseColorTexture == t {
+						d2.Parts[j].Material.BaseColorTexture = &nt
+					}
+				}
+			}
+		}
 	}
 }

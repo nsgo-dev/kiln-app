@@ -53,6 +53,24 @@ func (e *Eye) Center() Pt {
 	return Pt{(x0 + x1) / 2, (y0 + y1) / 2}
 }
 
+// Grow scales the eye about the middle of its fissure, sx across and sy up and down, its lids, lashes, iris, pupil and highlights with it.
+func (e *Eye) Grow(sx, sy float64) {
+	c := e.Center()
+	at := func(p Pt) Pt { return Pt{c.X + (p.X-c.X)*sx, c.Y + (p.Y-c.Y)*sy} }
+	el := func(q Ellipse) Ellipse { return Ellipse{C: at(q.C), RX: q.RX * sx, RY: q.RY * sy} }
+	e.Inner, e.Outer, e.Wing = at(e.Inner), at(e.Outer), at(e.Wing)
+	for i := range e.Upper {
+		e.Upper[i] = at(e.Upper[i])
+	}
+	for i := range e.Lower {
+		e.Lower[i] = at(e.Lower[i])
+	}
+	e.Iris, e.Pupil = el(e.Iris), el(e.Pupil)
+	for i := range e.Highlights {
+		e.Highlights[i] = el(e.Highlights[i])
+	}
+}
+
 // Brow is one eyebrow: its centre line from the inner end to the outer one and its thickness there.
 type Brow struct {
 	Line  []Pt

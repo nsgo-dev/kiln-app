@@ -567,7 +567,89 @@ func reweighClothing(parts []mvPart, skin *scenemodel.Skin, surf *bodySurface, h
 			n++
 		}
 	}
+	// The model's own weights and the body's mix bones the body's added joints, such as UpperChest, set apart: a chest vertex shared by the spine and a shoulder then drags across three bones. The lighter of two influences too far apart moves up the hierarchy toward the other.
+	near := nearInfluences(skin)
+	for _, mp := range parts {
+		if ps := mp.d.Parts[mp.pi].Skin; (mp.kind == "cloth" || mp.kind == "skin") && ps != nil {
+			for v := range ps.Joints {
+				ps.Joints[v], ps.Weights[v] = near(ps.Joints[v], ps.Weights[v])
+			}
+		}
+	}
 	return n
+}
+
+// nearInfluences returns a function that moves, of any two influences of a vertex bleedHops or more bones apart, other than neighbouring chains' links, the lighter onto its parent until none are, so no vertex is shared by bones far apart in the hierarchy.
+func nearInfluences(skin *scenemodel.Skin) func([4]uint16, math3d.Vec4) ([4]uint16, math3d.Vec4) {
+	index := map[*scene3d.Node]int{}
+	for i, j := range skin.Joints {
+		if j != nil {
+			if _, dup := index[j]; !dup {
+				index[j] = i
+			}
+		}
+	}
+	joints := make([]SkinJoint, len(skin.Joints))
+	for i, j := range skin.Joints {
+		joints[i] = SkinJoint{Index: i, Parent: -1}
+		if j == nil {
+			continue
+		}
+		p := j.WorldTransform().Pos
+		joints[i].Name, joints[i].RestPos = j.Name, Vec{float64(p.X), float64(p.Y), float64(p.Z)}
+		for q := j.Parent(); q != nil; q = q.Parent() {
+			if pi, ok := index[q]; ok {
+				joints[i].Parent = pi
+				break
+			}
+		}
+	}
+	far := func(a, b int) bool {
+		return a != b && jointHops(joints, a, b) >= bleedHops && !sideBySide(joints, a, b)
+	}
+	return func(js [4]uint16, w math3d.Vec4) ([4]uint16, math3d.Vec4) {
+		ws := [4]float32{w.X, w.Y, w.Z, w.W}
+		out := map[int]float64{}
+		for k := range 4 {
+			if ws[k] > 0 && int(js[k]) < len(joints) {
+				out[int(js[k])] += float64(ws[k])
+			}
+		}
+		moved := false
+		// The lighter of any two influences too far apart moves to its parent, until none are, each step bringing them nearer.
+		for range len(joints) {
+			fa, fb := -1, -1
+			for a := range out {
+				for b := range out {
+					if a < b && far(a, b) && (fa < 0 || out[a]+out[b] > out[fa]+out[fb]) {
+						fa, fb = a, b
+					}
+				}
+			}
+			if fa < 0 {
+				break
+			}
+			light := fa
+			if out[fb] < out[fa] || (out[fb] == out[fa] && fb > fa) {
+				light = fb
+			}
+			p := joints[light].Parent
+			if p < 0 {
+				p = fa + fb - light
+			}
+			out[p] += out[light]
+			delete(out, light)
+			moved = true
+		}
+		if !moved {
+			return js, w
+		}
+		m := map[uint16]float64{}
+		for j, x := range out {
+			m[uint16(j)] = x
+		}
+		return top4Joints(m)
+	}
 }
 
 // chained reports whether a vertex is weighted to any chain joint.

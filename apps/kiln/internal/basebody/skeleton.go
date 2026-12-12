@@ -71,17 +71,17 @@ func sideSign(k int) float64 { return [2]float64{1, -1}[k] }
 // landmarkSuffix is the autorig landmark suffix for side k.
 func landmarkSuffix(k int) string { return [2]string{".L", ".R"}[k] }
 
-// fingerShape is how a finger sits on the hand, as shares of the hand's length: where its base lies across the knuckles from the palm's middle toward the thumb, how far it spreads toward the thumb per unit of length, its length and its radius at the base.
+// fingerShape is how a finger sits on the hand, as shares of the hand's length: where its base lies across the knuckles from the palm's middle toward the thumb, how far it spreads toward the thumb per unit of length, its length and its radius at the base; and curl, how far its joints bend toward the palm beyond fingerCurl, in radians.
 type fingerShape struct {
-	across, spread, length, radius float64
+	across, spread, length, radius, curl float64
 }
 
 // fingerShapes are the index to the little finger's.
 var fingerShapes = [4]fingerShape{
-	{0.13, 0.02, 0.50, 0.061},
-	{0.043, 0.0, 0.55, 0.063},
-	{-0.045, -0.02, 0.52, 0.058},
-	{-0.128, -0.045, 0.42, 0.053},
+	{0.13, 0.04, 0.50, 0.061, 0},
+	{0.043, 0.02, 0.55, 0.063, 0},
+	{-0.045, -0.05, 0.52, 0.058, 0.06},
+	{-0.128, -0.11, 0.42, 0.053, 0.12},
 }
 
 // fingerSplit is each finger bone's share of its finger's length, and thumbSplit the thumb's, as shares of the hand's length.
@@ -97,7 +97,7 @@ const (
 	palmDepth  = 0.13
 )
 
-// fingerCurl is how far, in radians, each finger joint bends toward the palm at rest: a relaxed hand.
+// fingerCurl is how far, in radians, each finger joint bends toward the palm at rest: a relaxed hand, whose fingers curl more from the index to the little finger, so they part rather than lie flat as one.
 const fingerCurl = 0.16
 
 // HandTurn is how far, in radians, a relaxed hand turns its back toward the front from facing out to the side, the default of SkeletonOptions.HandTurn.
@@ -220,7 +220,7 @@ func fingerPolyline(wrist V3, hf HandFrame, f fingerShape) [4]V3 {
 	d := fingerDir(hf, f.spread)
 	out[0] = p
 	for i := range 3 {
-		d = curl(d, hf, fingerCurl)
+		d = curl(d, hf, fingerCurl+f.curl)
 		p = add(p, scale(d, f.length*fingerSplit[i]*hf.Length))
 		out[i+1] = p
 	}
