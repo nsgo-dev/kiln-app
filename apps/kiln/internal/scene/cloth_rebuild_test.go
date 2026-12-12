@@ -1,0 +1,112 @@
+package scene
+
+import (
+	"image"
+	"image/color"
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
+)
+
+// clothSheet is a 0.4 m square of clothing below the neck whose surface is jittered, which the rebuild keeps, and whose texture bakes light into it: teal on the left with a white stripe, white on the right. A separate shard lies beside it.
+func clothSheet() (mvPart, *image.NRGBA) {
+	const n, size, tex = 40, 0.4, 256
+	var m render3d.Mesh
+	for j := 0; j <= n; j++ {
+		for i := 0; i <= n; i++ {
+			jit := 0.004 * float64(1-2*((i+j)%2))
+			m.Positions = append(m.Positions, math3d.Vec3{X: float32(size * float64(i) / n), Y: float32(0.6 + size*float64(j)/n), Z: float32(jit)})
+			m.UVs = append(m.UVs, math3d.Vec2{X: float32(i) / n, Y: float32(j) / n})
+			m.Normals = append(m.Normals, math3d.Vec3{Z: 1})
+		}
+	}
+	for j := 0; j < n; j++ {
+		for i := 0; i < n; i++ {
+			a := uint32(j*(n+1) + i)
+			m.Indices = append(m.Indices, a, a+1, a+n+1, a+1, a+n+2, a+n+1)
+		}
+	}
+	s := uint32(len(m.Positions))
+	for _, p := range [][3]float32{{0.5, 0.7, 0}, {0.51, 0.7, 0}, {0.5, 0.71, 0}} {
+		m.Positions = append(m.Positions, math3d.Vec3{X: p[0], Y: p[1], Z: p[2]})
+		m.UVs = append(m.UVs, math3d.Vec2{X: 0.99, Y: 0.99})
+		m.Normals = append(m.Normals, math3d.Vec3{Z: 1})
+	}
+	m.Indices = append(m.Indices, s, s+1, s+2)
+	img := image.NewNRGBA(image.Rect(0, 0, tex, tex))
+	for y := 0; y < tex; y++ {
+		for x := 0; x < tex; x++ {
+			light := 0.92 + 0.08*math.Sin(float64(x)/9)*math.Cos(float64(y)/13)
+			c := [3]float64{0.55, 0.78, 0.86}
+			if x >= tex/2 {
+				c = [3]float64{0.93, 0.92, 0.95}
+			} else if y >= 120 && y < 124 {
+				c = [3]float64{0.97, 0.97, 0.98}
+			}
+			img.SetNRGBA(x, y, color.NRGBA{uint8(255 * math.Min(1, c[0]*light)), uint8(255 * math.Min(1, c[1]*light)), uint8(255 * math.Min(1, c[2]*light)), 255})
+		}
+	}
+	node := scene3d.NewNode("cloth")
+	d := &scenemodel.Drawable{Node: node, Parts: []scenemodel.Part{{Mesh: m, Material: scenemodel.Material{BaseColor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, BaseColorTexture: &scenemodel.Texture{Image: img}}}}}
+	mp := mvPart{d: d, kind: "cloth"}
+	for _, v := range m.Positions {
+		mp.world = append(mp.world, [3]float64{float64(v.X), float64(v.Y), float64(v.Z)})
+	}
+	return mp, img
+}
+
+func TestRebuildClothFlattensAndCleans(t *testing.T) {
+	mp, src := clothSheet()
+	parts := []mvPart{mp}
+	rep := rebuildCloth(parts, 1.2)
+	if rep.Dropped != 1 {
+		t.Errorf("dropped %d triangles, want the one shard", rep.Dropped)
+	}
+	for i, p := range parts[0].world {
+		if q := mp.d.Parts[0].Mesh.Positions[i]; float64(q.Z) != p[2] {
+			t.Fatalf("vertex %d moved", i)
+		}
+	}
+	out := parts[0].d.Parts[0].Material.BaseColorTexture.Image
+	if out == image.Image(src) {
+		t.Fatal("the texture was not redrawn")
+	}
+	// The baked light is gone: each half away from the stripe and the seam is one flat colour.
+	flat := func(x0, x1, y0, y1 int) map[color.Color]bool {
+		seen := map[color.Color]bool{}
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				seen[out.At(x, y)] = true
+			}
+		}
+		return seen
+	}
+	if c := flat(10, 110, 10, 100); len(c) != 1 {
+		t.Errorf("the teal half has %d colours, want 1", len(c))
+	}
+	if c := flat(146, 246, 10, 246); len(c) != 1 {
+		t.Errorf("the white half has %d colours, want 1", len(c))
+	}
+	// The stripe on the teal stays as a light line.
+	lum := func(x, y int) float64 {
+		r, g, b, _ := out.At(x, y).RGBA()
+		return float64(r+g+b) / 3 / 65535
+	}
+	if lum(60, 121) < lum(60, 60)+0.1 {
+		t.Errorf("the stripe is gone: %.2f on teal %.2f", lum(60, 121), lum(60, 60))
+	}
+	// Teal and white cover the sheet, but for the stripe's own band.
+	top := []int{}
+	for _, r := range rep.Regions {
+		top = append(top, r.Triangles)
+	}
+	slices.Sort(top)
+	if n := len(top); n < 2 || top[n-1]+top[n-2] < 95*(40*40*2)/100 {
+		t.Errorf("regions %+v, want teal and white over the sheet", rep.Regions)
+	}
+}
