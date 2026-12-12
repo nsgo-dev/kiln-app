@@ -18,12 +18,16 @@ const (
 	// meshWiden widens each strand past the hair it covers, so neighbours overlap and close the gaps between them.
 	meshWiden = 1.25
 	meshMaxT  = 0.11
+	// meshRound is the least thickness a strand has for its width.
+	meshRound = 0.4
 	// meshRoot is how near the crown, over the surface, a strand ends: the body covers it from there up.
 	meshRoot = 0.1
 	// meshCapInset is how far under the generated hair the cap lies, and meshCapEdgeSink how much deeper still at its open edges, easing in over meshCapTrim.
 	meshCapInset    = 0.001
 	meshCapEdgeSink = 0.015
 	meshCapTrim     = 0.08
+	// meshMaxHole is the longest way around a hole in the generated hair that is closed rather than kept as an edge.
+	meshMaxHole = 0.4
 	// meshLift is the most a strand stands proud of the generated surface: strands traced later, which end higher, lie over those before.
 	meshLift = 0.018
 	// meshTipR is how far round a lock's end reaches no farther from the crown, and meshTipLen how far from the root at least it lies.
@@ -339,6 +343,13 @@ func (s *surface) measure(path []V3, headM float64, scalp *triIndex) (meshStrand
 		}
 	}
 	ps := resample(path, meshRing*headM, 6, 30)
+	// A hook the resampling cuts across still turns the strand sharply between two rings; it rounds off.
+	for range 3 {
+		prev := slices.Clone(ps)
+		for i := 1; i+1 < len(ps); i++ {
+			ps[i] = lerp3(prev[i], scale(add(prev[i-1], prev[i+1]), 0.5), 0.5)
+		}
+	}
 	st := meshStrand{}
 	wMax, wMin, tMax := meshMaxW*headM, meshMinW*headM, meshMaxT*headM
 	// The surface under each sample, read from the tip up, each on the side of the surface the one below lay on, so the strand never flips to a thin lock's far face; the normals are then smoothed along it.
@@ -363,12 +374,22 @@ func (s *surface) measure(path []V3, headM float64, scalp *triIndex) (meshStrand
 			sps[i].n = ns[i]
 		}
 	}
-	for i, p := range ps {
+	var prevN V3
+	for i := range ps {
 		a, b := ps[max(i-1, 0)], ps[min(i+1, len(ps)-1)]
 		t := norm(sub(b, a))
 		sp := sps[i]
-		_ = p
+		// The strand's face turns with the surface but never through the half turn a surface normal near its run allows: it is carried down from the sample above and only drawn toward the surface's normal on that side of it.
 		nn := norm(sub(sp.n, scale(t, dot(sp.n, t))))
+		if i > 0 {
+			carried := norm(sub(prevN, scale(t, dot(prevN, t))))
+			if dot(nn, carried) > 0.2 {
+				nn = norm(add(nn, carried))
+			} else {
+				nn = carried
+			}
+		}
+		prevN = nn
 		side := norm(cross(t, nn))
 		step := 0.012 * headM
 		var ext [2]float64
@@ -408,6 +429,10 @@ func (s *surface) measure(path []V3, headM float64, scalp *triIndex) (meshStrand
 	smoothSeq(st.w, 5)
 	smoothSeq(st.t, 5)
 	smoothSeq(st.shift, 5)
+	// However thin the generated lock, the strand stays a rounded lens rather than a blade.
+	for i := range st.t {
+		st.t[i] = max(st.t[i], meshRound*st.w[i])
+	}
 	return st, true
 }
 
