@@ -21,6 +21,12 @@ import (
 // facePartsName names the drawable AddFaceParts adds, and prefixes its materials.
 const facePartsName = "FaceParts"
 
+// eyeGrowAcross and eyeGrowUp are how much wider and taller the face parts' eyes are than the concept's measured fissures.
+const (
+	eyeGrowAcross = 1.15
+	eyeGrowUp     = 1.3
+)
+
 // facePartsSkin is the material of the head template's skin, the one face part with an outline.
 const facePartsSkin = facePartsName + "Skin"
 
@@ -107,6 +113,10 @@ func AddFaceParts(b *scenemodel.Built, concept image.Image, sets []string, blush
 		return nil, nil, err
 	}
 	rep.Chin, rep.Crown, rep.Hairline = r6s(chin), r6s(crown), r6s(hairline)
+	// The eyes open wider and taller than the concept's fissures measure: its lash lines, drawn over the lids, take a share of the opening the measure leaves to the skin, and a 3D eye seen at any angle but straight on reads smaller than a drawn one.
+	for e := range cf.Eyes {
+		cf.Eyes[e].Grow(eyeGrowAcross, eyeGrowUp)
+	}
 	kit, err := faceart.NewKit(faceart.KitSpec{Face: cf, Frame: fr, Shape: shape})
 	if err != nil {
 		return nil, nil, fmt.Errorf("face parts: %w", err)
