@@ -105,6 +105,9 @@ func (p *characterRun) rigStep() (characterStep, error) {
 				args = append(args, "-outfit-fit", p.c.Parts.OutfitFit)
 			}
 		}
+		if p.c.Parts.ClothFrom != "" {
+			args = append(args, "-cloth-from", p.c.Parts.ClothFrom)
+		}
 		inputs = append(inputs, front, back)
 	}
 	// The springs' version stands for the rig's chains and weights: a work dir rigged before they changed is rigged again.

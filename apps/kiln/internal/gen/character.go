@@ -63,6 +63,8 @@ type CharacterParts struct {
 	Outfit []string        `yaml:"outfit"`
 	// OutfitFit says what parts.outfit's pieces are shaped after beyond the body and the views: OutfitFitMesh takes the generated model's clothing.
 	OutfitFit string `yaml:"outfitFit"`
+	// ClothFrom says what the clothing is rebuilt from: ClothFromMesh rebuilds the generated model's own clothing as clean cel clothing.
+	ClothFrom string `yaml:"clothFrom"`
 }
 
 // OutfitPieces are the pieces parts.outfit names: the garment library's, and generated, which keeps the generated model's clothing where no library piece stands in for it.
@@ -70,6 +72,9 @@ var OutfitPieces = append(slices.Clone(garment.Pieces), scene.PieceGenerated)
 
 // OutfitFits are the values parts.outfitFit takes.
 var OutfitFits = []string{scene.OutfitFitMesh}
+
+// ClothFroms are the values parts.clothFrom takes.
+var ClothFroms = []string{scene.ClothFromMesh}
 
 // CharacterBody builds the body from a template fitted to the concept's front and back views, with a full VRM skeleton, in place of the generated model's skin; the generated clothing stays on it as shells.
 type CharacterBody struct {
@@ -491,6 +496,16 @@ func parseOutfit(c *Character, bad func(field, fix, format string, args ...any))
 			bad("parts.outfitFit", "add parts.outfit, the pieces it fits", "parts.outfitFit fits parts.outfit's pieces, and parts.outfit is absent")
 		}
 	}
+	if from := c.Parts.ClothFrom; from != "" {
+		switch {
+		case !slices.Contains(ClothFroms, from):
+			bad("parts.clothFrom", "use "+strings.Join(ClothFroms, ", "), "parts.clothFrom is %q", from)
+		case len(o) > 0:
+			bad("parts.clothFrom", "drop parts.outfit or parts.clothFrom", "parts.clothFrom rebuilds the generated clothing, which parts.outfit replaces")
+		case c.Parts.Body == nil:
+			bad("parts.clothFrom", "add parts.body: {}", "parts.clothFrom rebuilds the clothing on the template body, and parts.body is absent")
+		}
+	}
 	if o == nil {
 		return
 	}
@@ -625,6 +640,7 @@ var characterFormat = sync.OnceValues(func() (*formspec.Format, error) {
 			"CharacterParts.body":       {Doc: "build the body from a template fitted to the front and back views, with a full VRM skeleton down to the fingers, in place of the model's skin; the model's clothing stays as shells over it"},
 			"CharacterBody.template":    {Default: "anime-female", Enum: BodyTemplates},
 			"CharacterParts.outfit":     {Type: formspec.List(formspec.Enum(OutfitPieces...)), Doc: "experimental: build these garments over the template body from a piece library, fitted to the front and back views, in place of the model's clothing; generated keeps the model's clothing no piece covers"},
+			"CharacterParts.clothFrom":  {Enum: ClothFroms, Doc: "experimental: mesh rebuilds the generated model's own clothing as clean cel clothing, its shards dropped, its shading smoothed and its texture redrawn in flat colours with clean trim; needs parts.body, not parts.outfit"},
 			"CharacterParts.outfitFit":  {Enum: OutfitFits, Doc: "experimental: mesh shapes the outfit's pieces after the generated model's clothing, its volume, hems, folds and sizes, keeping their clean meshes and colours; needs parts.outfit and source.mesh or a generated model"},
 			"CharacterParts.face":       {Doc: "build the face from a head template and the front view's eyes, brows and mouth, with eye and jaw bones and every VRM expression, in place of the model's face"},
 			"CharacterParts.hair":       {Doc: "build the hair from the front and back views as anime clumps on the face parts' head, one per tip the views show, with a cel hair material and a spring chain down each clump, in place of the model's hair; needs parts.face and source.views.back"},

@@ -43,6 +43,8 @@ type TemplateBodyOptions struct {
 	Outfit []string
 	// OutfitFit, when OutfitFitMesh, fits the outfit's pieces to the generated model's clothing: they take its volume, hems, folds and sizes, while keeping their own clean meshes and colours. Empty fits them to the body and the concept alone.
 	OutfitFit string
+	// ClothFrom, when ClothFromMesh, rebuilds the model's own clothing as clean cel clothing in place of the outfit's pieces; it keeps the clothing's design, layers and weights.
+	ClothFrom string
 	// SkirtChains fills missing secondary chains from the fitted skirt when requested by the rig command.
 	SkirtChains bool
 	// CompactSkirt uses the four diagonal sectors for fitted garments.
@@ -72,6 +74,8 @@ type TemplateBodyReport struct {
 	Fit *BodyFitReport `json:"fit,omitempty"`
 	// Overlays are the front and back views' skin compared, the model's over the concept's, when the body was fitted.
 	Overlays [2]image.Image `json:"-"`
+	// Cloth is what rebuilding the model's clothing did, when ClothFrom asked for it.
+	Cloth *ClothReport `json:"cloth,omitempty"`
 	// Outfit is what the outfit built, when Outfit named pieces.
 	Outfit *OutfitReport `json:"outfit,omitempty"`
 	// OutfitOverlays are the front and back views' clothing compared with the concept's, as Overlays are, when the outfit was fitted.
@@ -153,6 +157,9 @@ func AddTemplateBody(sc *Scene, o TemplateBodyOptions) (TemplateBodyReport, erro
 	}
 	if skinMat == nil {
 		return rep, errors.New("template body: the model has no skin part; give it toon parts with kiln mesh -toon first")
+	}
+	if o.ClothFrom == ClothFromMesh {
+		rep.Cloth = rebuildCloth(parts, sk.Pos("Neck")[1]+0.02*sk.Height/1.55)
 	}
 	tubes := basebody.Layout(sk)
 	var views []*conceptView
