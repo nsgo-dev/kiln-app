@@ -76,7 +76,7 @@ type GaitOptions struct {
 	Height, Distance float64
 }
 
-// GaitEvent is a clip event Gait marks, an attack's hit, a cast's release and a jump's takeoff and landing, or one EditClip carries over.
+// GaitEvent is a clip event Gait marks, a footstep, an attack's hit, a cast's release and a jump's takeoff and landing, or one EditClip carries over.
 type GaitEvent struct {
 	Time    float64 `json:"time"`
 	Name    string  `json:"name"`
@@ -439,7 +439,9 @@ func Gait(doc *gltf.Document, o GaitOptions) (scene.GLBNodeAnimation, GaitReport
 
 	clip := sampledClip{times: times}
 	var states []detailState
-	for _, t := range times {
+	// The left foot strikes on frame zero. During a walk the right foot is still finishing its preceding stance.
+	wasDown := [2]bool{false, true}
+	for frame, t := range times {
 		local, feet, err := g.body(t, g.drop)
 		if err != nil {
 			return none, rep, err
@@ -449,6 +451,10 @@ func Gait(doc *gltf.Document, o GaitOptions) (scene.GLBNodeAnimation, GaitReport
 		states = append(states, g.state)
 		gl := rp.globals(local)
 		for i, l := range legs {
+			if (o.Kind == GaitWalk || o.Kind == GaitRun) && feet[i].down && !wasDown[i] && frame < len(times)-1 {
+				rep.Events = append(rep.Events, GaitEvent{Time: t, Name: "footstep", Payload: [2]string{"left", "right"}[i]})
+			}
+			wasDown[i] = feet[i].down
 			if !feet[i].down {
 				continue
 			}

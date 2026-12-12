@@ -148,3 +148,64 @@ func TestClipGraph(t *testing.T) {
 		}
 	}
 }
+
+func TestClipGraphEvents(t *testing.T) {
+	dir := clipRig(t)
+	clipRun(t, dir, "jump")
+	graph := filepath.Join(dir, "jump.animgraph.yaml")
+	writeTestFile(t, graph, `type: animgraph
+version: 1
+model: rig.glb
+root:
+  layers:
+    - name: base
+      machine:
+        entry: air
+        states:
+          - {name: air, clip: jump, loop: true}
+`)
+	clipRun(t, dir, "graph", "-graph", graph, "-duration", "2.5", "-fps", "10", "-name", "repeat")
+	events := clipEvents(t, dir, "repeat")
+	if len(events) != 4 {
+		t.Fatalf("jump events = %+v", events)
+	}
+	for i, at := range []float32{.5, .9, 1.8, 2.3} {
+		if events[i].Name != []string{"takeoff", "land"}[i%2] || events[i].Time != at {
+			t.Fatalf("jump events = %+v", events)
+		}
+	}
+}
+
+func TestClipGraphLayerFootsteps(t *testing.T) {
+	dir := clipRig(t)
+	clipRun(t, dir, "walk", "-in-place", "-cadence", "120")
+	clipRun(t, dir, "mirror", "-clip", "walk", "-name", "opposite")
+	graph := filepath.Join(dir, "steps.animgraph.yaml")
+	writeTestFile(t, graph, `type: animgraph
+version: 1
+model: rig.glb
+root:
+  layers:
+    - name: base
+      machine:
+        entry: forward
+        states:
+          - {name: forward, clip: walk, speed: 2}
+    - name: overlay
+      machine:
+        entry: other
+        states:
+          - {name: other, clip: opposite, speed: 2}
+`)
+	rep := clipRun(t, dir, "graph", "-graph", graph, "-duration", "0.4", "-fps", "10", "-name", "paired").Graph
+	events := clipEvents(t, dir, "paired")
+	if len(events) != 4 || len(rep.Events) != 4 {
+		t.Fatalf("steps = %+v, report %+v", events, rep.Events)
+	}
+	for i, side := range []string{"left", "right", "right", "left"} {
+		e, r := events[i], rep.Events[i]
+		if e.Name != "footstep" || e.Payload != side || e.Time != []float32{.1, .3}[i/2] || r.Name != e.Name || r.Payload != e.Payload || r.Time != e.Time {
+			t.Fatalf("steps = %+v, report %+v", events, rep.Events)
+		}
+	}
+}

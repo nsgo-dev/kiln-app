@@ -377,3 +377,20 @@ func TestTimingOf(t *testing.T) {
 		t.Errorf("peaks %v ratio %g, want three spans and 1/0.1", tm.Peaks, tm.PeakRatio)
 	}
 }
+
+func TestClipGaitFootsteps(t *testing.T) {
+	dir := clipRig(t)
+	for _, kind := range []string{"walk", "run"} {
+		rep := clipRun(t, dir, kind, "-cadence", "120", "-fps", "25", "-cycles", "2", "-in-place").Gait
+		got := clipEvents(t, dir, kind)
+		if len(got) != 4 || len(rep.Events) != 4 {
+			t.Fatalf("%s steps = %+v, report %+v", kind, got, rep.Events)
+		}
+		for i, at := range []float32{0, .52, 1, 1.52} {
+			side := []string{"left", "right"}[i%2]
+			if got[i].Name != "footstep" || got[i].Payload != side || got[i].Time != at || float32(rep.Events[i].Time) != at {
+				t.Fatalf("%s steps = %+v", kind, got)
+			}
+		}
+	}
+}
