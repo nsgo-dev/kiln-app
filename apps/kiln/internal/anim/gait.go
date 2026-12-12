@@ -19,14 +19,29 @@ const (
 	GaitWalk = "walk"
 	GaitRun  = "run"
 	GaitIdle = "idle"
-	// GaitAttack and GaitJump are one-shot actions: a melee swing, and a crouch, takeoff, flight and landing.
-	GaitAttack = "attack"
-	GaitJump   = "jump"
+	// GaitIdleAlt is a second idle loop, a look round with a weight shift each way.
+	GaitIdleAlt = "idle_alt"
+	// GaitAttack, GaitAttack1, GaitAttack2, GaitJump, GaitHit and GaitCast are one-shot actions: a melee swing (attack and attack1 are the same horizontal swing), an overhead chop, a crouch, takeoff, flight and landing, a reaction to a blow from the front, and a two-handed spell thrown forward.
+	GaitAttack  = "attack"
+	GaitAttack1 = "attack1"
+	GaitAttack2 = "attack2"
+	GaitJump    = "jump"
+	GaitHit     = "hit"
+	GaitCast    = "cast"
 )
+
+// isAction reports whether kind is keyed by newAction rather than generated as a walk, run or idle.
+func isAction(kind string) bool {
+	switch kind {
+	case GaitAttack, GaitAttack1, GaitAttack2, GaitJump, GaitHit, GaitCast, GaitIdleAlt:
+		return true
+	}
+	return false
+}
 
 // GaitOptions configures Gait. A zero stride, cadence, step height, bounce, arm swing, foot roll, duration, sway, intensity, height or distance takes the kind's default, scaled to the rig's leg length.
 type GaitOptions struct {
-	// Kind is GaitWalk, GaitRun, GaitIdle, GaitAttack or GaitJump.
+	// Kind is GaitWalk, GaitRun, GaitIdle, GaitIdleAlt or an action.
 	Kind string
 	// Map maps the humanoid roles to the rig's bone names; nil uses VRM 1.0 roles with name inference for missing joints.
 	Map *anim3d.BoneMap
@@ -49,11 +64,11 @@ type GaitOptions struct {
 	// FootRoll is the walk's or run's toe-off pitch in degrees: each foot strikes with its heel, rolls flat and peels off its toe. FlatFeet instead keeps each foot flat for its whole contact.
 	FootRoll float64
 	FlatFeet bool
-	// Duration is an idle's or action's length in seconds; an idle holds two breaths and one side-to-side sway of Sway metres.
+	// Duration is an idle's or action's length in seconds; an idle holds two breaths and one side-to-side sway of Sway metres, held a moment on each leg.
 	Duration, Sway float64
 	// Intensity scales how far an attack or jump moves from standing, 1 by default.
 	Intensity float64
-	// Side is the arm an attack swings, or the foot a one-footed jump lands on first: "left" or "right" (the default).
+	// Side is the arm an attack swings, or the foot a one-footed jump lands on first: "left" or "right" (the default, but for attack2's left).
 	Side string
 	// Land is how a jump lands: "both" feet together (the default), or "one", the Side foot first and the other a few frames later.
 	Land string
@@ -61,7 +76,7 @@ type GaitOptions struct {
 	Height, Distance float64
 }
 
-// GaitEvent is a clip event Gait marks, an attack's hit and a jump's takeoff and landing, or one EditClip carries over.
+// GaitEvent is a clip event Gait marks, an attack's hit, a cast's release and a jump's takeoff and landing, or one EditClip carries over.
 type GaitEvent struct {
 	Time    float64 `json:"time"`
 	Name    string  `json:"name"`
@@ -295,14 +310,14 @@ func Gait(doc *gltf.Document, o GaitOptions) (scene.GLBNodeAnimation, GaitReport
 	}
 	var act *action
 	p := gaitDefaults(o.Kind, S)
-	if p == nil && (o.Kind == GaitAttack || o.Kind == GaitJump) {
+	if p == nil && isAction(o.Kind) {
 		act, p, err = newAction(o, S, arms, legs)
 		if err != nil {
 			return none, rep, err
 		}
 	}
 	if p == nil {
-		return none, rep, fmt.Errorf("clip: unknown gait %q (want walk, run, idle, attack or jump)", o.Kind)
+		return none, rep, fmt.Errorf("clip: unknown gait %q (want walk, run, idle, idle_alt, attack, attack1, attack2, jump, hit or cast)", o.Kind)
 	}
 	fps := float64(o.FPS)
 	var total float64
@@ -376,7 +391,10 @@ func Gait(doc *gltf.Document, o GaitOptions) (scene.GLBNodeAnimation, GaitReport
 	times := frameTimes(total, o.FPS)
 	rep.Duration, rep.Frames = r6(total), len(times)
 
-	g := &gaitPose{rp: rp, p: p, idx: idx, hips: hips, legs: legs, arms: arms, inPlace: o.InPlace, ground: o.Ground, S: S, act: act}
+	g := &gaitPose{rp: rp, p: p, idx: idx, hips: hips, legs: legs, arms: arms, inPlace: o.InPlace, ground: o.Ground, S: S, act: act, det: newDetail(doc, rp, arms), upperChest: -1}
+	if j, ok := rig.BoneIndex("UpperChest"); ok {
+		g.upperChest = j
+	}
 	if o.Stairs {
 		if o.Ground == nil {
 			return none, rep, errors.New("clip: stairs require a ground mesh")
@@ -420,12 +438,15 @@ func Gait(doc *gltf.Document, o GaitOptions) (scene.GLBNodeAnimation, GaitReport
 	rep.HipDrop = r6(g.drop + p.kneeBend)
 
 	clip := sampledClip{times: times}
+	var states []detailState
 	for _, t := range times {
 		local, feet, err := g.body(t, g.drop)
 		if err != nil {
 			return none, rep, err
 		}
 		g.solveLegs(local, feet)
+		g.det.apply(local, g.state)
+		states = append(states, g.state)
 		gl := rp.globals(local)
 		for i, l := range legs {
 			if !feet[i].down {
@@ -453,6 +474,9 @@ func Gait(doc *gltf.Document, o GaitOptions) (scene.GLBNodeAnimation, GaitReport
 	}
 	rep.PlantError = r6(rep.PlantError)
 	an := rp.animation("", clip)
+	if ch := g.det.weights(states); ch != nil {
+		an.Channels = append(an.Channels, *ch)
+	}
 	for _, e := range rep.Events {
 		an.Events = append(an.Events, scene.GLBClipEvent{Time: float32(e.Time), Name: e.Name, Payload: e.Payload})
 	}
@@ -473,9 +497,21 @@ func gaitDefaults(kind string, S float64) *gaitParams {
 			arm: 32 * deg, elbow: 80 * deg, elbowSwing: 10 * deg, yaw: 8 * deg, roll: 3 * deg, lean: 10 * deg, run: true,
 			foot: &footRoll{heel: 10 * deg, toe: 40 * deg, heelEnd: 0.2, toeStart: 0.35, liftPeak: 0.4}}
 	case GaitIdle:
-		return &gaitParams{idle: true, reach: 0.99, duration: 4, sway: 0.015 * S, breath: 1.5 * deg, roll: 1.5 * deg, elbow: 8 * deg, kneeBend: 0.02 * S}
+		return &gaitParams{idle: true, reach: 0.99, duration: 4, sway: 0.025 * S, breath: 1.5 * deg, roll: 1.5 * deg, elbow: 8 * deg, kneeBend: 0.02 * S}
 	}
 	return nil
+}
+
+// idleShift is where the idle's weight is at tau of its loop, from 1 over the left leg to -1 over the right: it rests on the left leg, leans a little further onto it as it gathers itself, crosses quickly past the right leg and settles back onto it, then does the same the other way.
+func idleShift(tau float64) float64 {
+	keys := [][2]float64{{0, 1}, {0.12, 1.12}, {0.25, -1.08}, {0.36, -1}, {0.5, -1}, {0.62, -1.12}, {0.75, 1.08}, {0.86, 1}, {1, 1}}
+	tau -= math.Floor(tau)
+	for i := 1; i < len(keys); i++ {
+		if a, b := keys[i-1], keys[i]; tau <= b[0] {
+			return a[1] + (b[1]-a[1])*ease((tau-a[0])/(b[0]-a[0]))
+		}
+	}
+	return 1
 }
 
 // gaitPose poses a rig for a gait at a time.
@@ -490,8 +526,12 @@ type gaitPose struct {
 	ground  func(x, z float64) (float64, bool)
 	stairs  []stairPlant
 	S       float64
-	// act is the attack or jump being posed, nil for a gait.
+	// act is the action being posed, nil for a walk, run or idle.
 	act *action
+	// det is the detail layer, upperChest the UpperChest joint or -1, and state the detail of the pose body last returned.
+	det        *detail
+	upperChest int
+	state      detailState
 	// drop is how far below its rest height, past the idle's knee bend, the hips are lowered so every foot placement is in reach.
 	drop float64
 }
@@ -506,12 +546,13 @@ type footPose struct {
 	pivot         math3d.Vec3
 }
 
-// bodyPose is the pose of everything above the legs: the hips' model-space position and turn, the absolute turns of the spine to the head, and each arm's turn and elbow bend.
+// bodyPose is the pose of everything above the legs: the hips' model-space position and turn, the absolute turns of the spine to the head, each arm's turn and elbow bend, and what sets the detail layer. upperChest turns the UpperChest of a rig that has one, which otherwise follows the chest; the zero quaternion leaves it following the chest.
 type bodyPose struct {
-	hipsPos                           math3d.Vec3
-	hipsRot, spine, chest, neck, head math3d.Quat
-	armRot, shoulderRot               func(a gaitArm) math3d.Quat
-	elbowOf                           func(a gaitArm) float64
+	hipsPos                                       math3d.Vec3
+	hipsRot, spine, chest, upperChest, neck, head math3d.Quat
+	armRot, shoulderRot                           func(a gaitArm) math3d.Quat
+	elbowOf                                       func(a gaitArm) float64
+	detail                                        func(d *detailState)
 }
 
 // smoothCycle eases s in [0, 1] from 0 to 1 with zero speed at both ends.
@@ -535,16 +576,19 @@ func (g *gaitPose) body(t, drop float64) ([]math3d.Transform, [2]footPose, error
 	var b bodyPose
 	hips0 := g.rp.restG[g.hips].Pos
 	if p.idle {
-		// Idle: weight shifts side to side once and the chest rises with two breaths.
+		// Idle: weight shifts side to side once, settling on each leg for a moment, and the chest rises with two breaths, the upper chest most.
 		tau := t / p.duration
 		breath := (1 - math.Cos(4*math.Pi*tau)) / 2
-		shift := math.Sin(2 * math.Pi * tau)
+		shift := idleShift(tau)
 		b.hipsPos = hips0.Add(math3d.Vec3{X: float32(p.sway * shift), Y: float32(-p.kneeBend - drop - 0.003*S*breath)})
 		b.hipsRot = rotZ(p.roll * shift)
 		b.spine = rotX(-0.4 * p.breath * breath).Mul(rotZ(-0.5 * p.roll * shift))
 		b.chest = rotX(-p.breath * breath)
+		b.upperChest = rotX(-1.8 * p.breath * breath)
 		b.neck = rotX(0.3 * p.breath * breath)
-		b.head = rotY(3 * math.Pi / 180 * math.Sin(2*math.Pi*tau+0.6))
+		// The head turns a little toward the leg the weight settles on, a beat after the hips.
+		headYaw := 3 * math.Pi / 180 * idleShift(tau-0.03)
+		b.head = rotY(headYaw)
 		for i, l := range g.legs {
 			feet[i] = footPose{ankle: l.ankle, down: true, contact: l.ankle}
 		}
@@ -552,6 +596,16 @@ func (g *gaitPose) body(t, drop float64) ([]math3d.Transform, [2]footPose, error
 			return rotZ(a.side * (2 + 1.5*breath) * math.Pi / 180)
 		}
 		b.elbowOf = func(gaitArm) float64 { return p.elbow }
+		D := p.duration
+		b.detail = func(d *detailState) {
+			d.hand = [2]float64{relaxedCurl + 0.04*math.Sin(2*math.Pi*tau), relaxedCurl + 0.04*math.Sin(2*math.Pi*tau+2)}
+			// The eyes wander between a few points, blinking as the weight sets off across, and hold them against the head's turn.
+			y, pt := gazeAt(t, []fixation{{0, 0, 0}, {0.13 * D, -4, -1}, {0.42 * D, -1, 0}, {0.63 * D, 3, 1}, {0.93 * D, 0, 0}})
+			d.yaw, d.pitch = y-0.5*headYaw, pt
+			if D >= 2 {
+				d.blink = blinkAt(t, []float64{0.13*D - 0.02, 0.63*D - 0.02})
+			}
+		}
 	} else {
 		T := p.duration
 		v := p.stride / T
@@ -607,6 +661,26 @@ func (g *gaitPose) body(t, drop float64) ([]math3d.Transform, [2]footPose, error
 		b.chest = rotY(-0.6 * yaw).Mul(rotX(p.lean))
 		b.neck = rotY(-0.3 * yaw).Mul(rotX(0.4 * p.lean))
 		b.head = math3d.QuatIdentity()
+		// The upper chest counters the pelvis further and, a beat behind the hips, nods with each step's bounce.
+		bob, drag, curl := 1.2*math.Pi/180, 0.35, relaxedCurl
+		if p.run {
+			bob, drag, curl = 2*math.Pi/180, 0.25, relaxedCurl+0.5
+		}
+		b.upperChest = rotY(-0.85 * yaw).Mul(rotX(p.lean + bob*math.Cos(4*math.Pi*(phi-p.duty/2)-0.8)))
+		b.detail = func(d *detailState) {
+			for _, a := range g.arms {
+				i := 0
+				if a.side < 0 {
+					i = 1
+				}
+				// The hands trail the arms' swing, reaching each end of it after the forearm.
+				d.wrist[i] = drag * a.side * p.arm * math.Sin(2*math.Pi*phi)
+				d.hand[i] = curl
+			}
+			if p.run {
+				d.jaw = 2.5 * math.Pi / 180
+			}
+		}
 		// Each arm swings back as its own side's foot lands, forward as the other's does.
 		b.armRot = func(a gaitArm) math3d.Quat {
 			return rotX(a.side * p.arm * math.Cos(2*math.Pi*phi))
@@ -727,6 +801,13 @@ func (g *gaitPose) apply(b bodyPose) []math3d.Transform {
 		if j, ok := g.idx[role]; ok {
 			set[j] = delta{q, true}
 		}
+	}
+	if g.upperChest >= 0 && b.upperChest != (math3d.Quat{}) {
+		set[g.upperChest] = delta{b.upperChest, true}
+	}
+	g.state = detailState{hand: [2]float64{relaxedCurl, relaxedCurl}}
+	if b.detail != nil {
+		b.detail(&g.state)
 	}
 	for _, a := range g.arms {
 		turn := b.armRot(a).Mul(a.hang)

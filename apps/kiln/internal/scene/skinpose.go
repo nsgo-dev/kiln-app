@@ -115,3 +115,11 @@ func (p *SkinPose) Update() {
 		}
 	}
 }
+
+// JointMatrix returns joint i's world matrix at the scene's current pose, scale included, the identity for a missing joint.
+func (p *SkinPose) JointMatrix(i int) math3d.Mat4 {
+	if i < 0 || i >= len(p.skin.Joints) || p.skin.Joints[i] == nil {
+		return math3d.Mat4Identity()
+	}
+	return p.skin.Joints[i].WorldMatrix()
+}
