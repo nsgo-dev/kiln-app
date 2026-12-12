@@ -8,6 +8,9 @@ import (
 // chainJoints is how many joints a chain has: two that swing and the tail.
 const chainJoints = 3
 
+// chainClear is how far outside the head and the body, as a share of the head's height, a chain's joints below its root must lie.
+const chainClear = 0.04
+
 // chainBlend is the share of a chain's hanging length over which a vertex's weight passes from one joint to the next.
 const chainBlend = 0.15
 
@@ -70,7 +73,23 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 		s0 := min(c.detach, 0.6*c.Length)
 		spans[i] = clumpSpan{s0, c.Length}
 	}
-	for g, gr := range groups {
+	// A chain hanging into the head or the body, down a lock that curls in under the hair behind the neck, would turn the lock through them, and its joints sit where no collider can grow round them: such a lock stays on the head.
+	inside := func(p V3) bool {
+		for _, m := range []*cylMap{scalp, body} {
+			if m == nil {
+				continue
+			}
+			th, y, r := m.polar(p)
+			if v, ok := m.at(th, y); ok && r < v+chainClear*headM {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range h.Clumps {
+		h.Clumps[i].Chain = -1
+	}
+	for _, gr := range groups {
 		lead := gr.clumps[0]
 		for _, i := range gr.clumps {
 			if h.Clumps[i].Length > h.Clumps[lead].Length {
@@ -80,13 +99,19 @@ func (h *Hair) rig(sp Spec, scalp, body *cylMap, headM float64) {
 		c := &h.Clumps[lead]
 		sp0 := spans[lead]
 		ch := Chain{Kind: c.Kind}
+		in := false
 		for k := range chainJoints {
 			f := float64(k) / float64(chainJoints-1)
-			ch.Joints = append(ch.Joints, c.spineAt(lerp(sp0.s0, sp0.s1, f)))
+			p := c.spineAt(lerp(sp0.s0, sp0.s1, f))
+			in = in || k > 0 && inside(p)
+			ch.Joints = append(ch.Joints, p)
+		}
+		if in {
+			continue
 		}
 		h.Chains = append(h.Chains, ch)
 		for _, i := range gr.clumps {
-			h.Clumps[i].Chain = g
+			h.Clumps[i].Chain = len(h.Chains) - 1
 		}
 	}
 	// The first bone of chain g's joints, after the head's 0.
@@ -235,21 +260,36 @@ func fitColliders(sp Spec, scalp *cylMap, headM float64) []Collider {
 	for _, t := range sp.Scalp {
 		pts = append(pts, t[0], t[1], t[2])
 	}
+	// inside is how far a sphere round c reaches inside ps: the distance to the nearest of them but the few nearest, the eyes' and the mouth's sockets the template's skin dips into.
 	inside := func(c V3, ps []V3) float64 {
-		d := math.Inf(1)
-		for _, p := range ps {
-			d = min(d, length(sub(p, c)))
+		ds := make([]float64, len(ps))
+		for i, p := range ps {
+			ds[i] = length(sub(p, c))
 		}
-		return d
+		slices.Sort(ds)
+		return ds[len(ds)/50]
 	}
 	ylo, yhi := math.Inf(1), math.Inf(-1)
 	for _, p := range pts {
 		ylo, yhi = min(ylo, p[1]), max(yhi, p[1])
 	}
-	for _, f := range []float64{0.35, 0.55, 0.75} {
-		c := V3{scalp.ax, lerp(ylo, yhi, f), scalp.az}
-		if r := inside(c, pts); r > 0.01 {
-			out = append(out, Collider{Bone: "Head", A: c, B: c, Radius: r})
+	// At each height two spheres, the larger of a few centres in the front half of the head and in the back: the skull is deeper than it is wide, and one sphere on its axis fits the sides, leaving the back of the head, where the locks swing, unguarded.
+	zlo, zhi := math.Inf(1), math.Inf(-1)
+	for _, p := range pts {
+		zlo, zhi = min(zlo, p[2]), max(zhi, p[2])
+	}
+	for _, f := range []float64{0.3, 0.45, 0.6, 0.75} {
+		for _, dzs := range [][]float64{{0.15, 0}, {-0.15, -0.3}} {
+			best, br := V3{}, 0.0
+			for _, dz := range dzs {
+				c := V3{scalp.ax, lerp(ylo, yhi, f), scalp.az + dz*(zhi-zlo)}
+				if r := inside(c, pts); r > br {
+					best, br = c, r
+				}
+			}
+			if br > 0.01 {
+				out = append(out, Collider{Bone: "Head", A: best, B: best, Radius: br})
+			}
 		}
 	}
 	var bodyPts []V3

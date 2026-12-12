@@ -117,9 +117,9 @@ type springParams struct {
 	hitRadius           float64
 }
 
-// Hair is softer than a skirt, so it swings further, and damped more, so it settles sooner; neither has gravity, which would pull the chains off their rest pose into the body.
+// Hair is stiffer than a skirt, as its locks lie close over the head and over one another, and a soft swing turns them through both, and damped more, so it settles sooner; neither has gravity, which would pull the chains off their rest pose into the body.
 var chainParams = map[string]springParams{
-	"Hair":  {stiffRoot: 6, stiffTip: 2.5, drag: 0.5, gravity: 0, hitRadius: 0.03},
+	"Hair":  {stiffRoot: 14, stiffTip: 7, drag: 0.6, gravity: 0, hitRadius: 0.03},
 	"Skirt": {stiffRoot: 9, stiffTip: 4, drag: 0.35, gravity: 0, hitRadius: 0.08},
 }
 
@@ -130,7 +130,7 @@ const (
 )
 
 // SpringSetupVersion is the version of the setup AutoSpringSetup writes, carried in the extension's extras as kilnSprings; it goes up whenever the setup changes, so BakeSprings can tell a rig written before (see SpringReport.Outdated) and kiln character rigs it again.
-const SpringSetupVersion = 1
+const SpringSetupVersion = 2
 
 // referenceHeight is the character height chainParams are set for.
 const referenceHeight = 1.6

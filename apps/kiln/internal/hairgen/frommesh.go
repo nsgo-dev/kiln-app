@@ -119,6 +119,15 @@ func FromMesh(sp Spec) (*Hair, error) {
 			}
 			seen = seen || on
 		}
+		// A lock behind or beside the face lies on the head down to the eyes, however far its strands stand off the scalp: swinging from higher, it would turn through the skull.
+		if c.Kind == KindBack || c.Kind == KindSide {
+			for i, p := range c.spine {
+				if p[1] < eyeY {
+					c.detach = max(c.detach, c.arc[i])
+					break
+				}
+			}
+		}
 		if !sp.wants(c.Kind) {
 			continue
 		}
