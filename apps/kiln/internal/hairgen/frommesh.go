@@ -202,23 +202,10 @@ func newTriIndex(tris []Tri) *triIndex {
 
 // alongRay calls fn with each triangle near the segment from o along dir for maxD.
 func (x *triIndex) alongRay(o, dir V3, maxD float64, fn func(a, b, c V3)) {
-	seen := map[int32]bool{}
-	for t := 0.0; t <= maxD+gridCell; t += gridCell / 2 {
-		c := cellOf(add(o, scale(dir, min(t, maxD))))
-		for i := c[0] - 1; i <= c[0]+1; i++ {
-			for j := c[1] - 1; j <= c[1]+1; j++ {
-				for k := c[2] - 1; k <= c[2]+1; k++ {
-					for _, ti := range x.grid[[3]int{i, j, k}] {
-						if !seen[ti] {
-							seen[ti] = true
-							tr := x.tris[ti]
-							fn(tr[0], tr[1], tr[2])
-						}
-					}
-				}
-			}
-		}
-	}
+	gridAlongRay(x.grid, o, dir, maxD, func(ti int32) {
+		t := x.tris[ti]
+		fn(t[0], t[1], t[2])
+	})
 }
 
 // meshStrand is one strand traced over the surface, from its root by the crown to its tip: at each sample the surface point, its normal and the direction across the strand, the strand's width and thickness there and how far its middle lies across from the point.
