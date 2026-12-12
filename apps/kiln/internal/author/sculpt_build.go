@@ -252,7 +252,6 @@ func BuildSculpt(ctx context.Context, inPath string, raw []byte, o SculptOptions
 	}
 	doc.Diagnostics = append(doc.Diagnostics, thin...)
 	doc.Diagnostics = append(doc.Diagnostics, scene.SculptColorBlendDiagnostics(inPath, raw, field)...)
-	doc.Diagnostics = append(doc.Diagnostics, scene.SculptMaterialDiagnostics(inPath, raw, field)...)
 	doc.Diagnostics = append(doc.Diagnostics, scene.SculptGroupDiagnostics(inPath, raw, field)...)
 	doc.Diagnostics = append(doc.Diagnostics, scene.SculptDetailDiagnostics(inPath, raw, field)...)
 	// The file's triangles budget applies unless a setting sets the decimation.

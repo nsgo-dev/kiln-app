@@ -318,8 +318,8 @@ func TestExportGLBKeepsModelMorphClips(t *testing.T) {
 	}
 }
 
-// TestExportGLBKeepsCoatSheenAndThinSubsurface exports material files with clearcoat, sheen and a thin subsurface, which the .glb keeps as KHR_materials_clearcoat, KHR_materials_sheen and KHR_materials_diffuse_transmission without a warning, and a solid subsurface, which it drops with one warning naming the material.
-func TestExportGLBKeepsCoatSheenAndThinSubsurface(t *testing.T) {
+// TestExportGLBKeepsCoatSheenAndSubsurface exports material files with clearcoat, sheen and a thin subsurface, which the .glb keeps as KHR_materials_clearcoat, KHR_materials_sheen and KHR_materials_diffuse_transmission without a warning, and a solid subsurface stored with KHR_materials_volume.
+func TestExportGLBKeepsCoatSheenAndSubsurface(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
 		"paint.material.yaml": "type: material\nversion: 1\nname: Paint\nbaseColor: '#c02020'\nclearcoat: 0.8\nclearcoatRoughness: 0.1\n",
@@ -355,13 +355,14 @@ layers:
 			drops = append(drops, d)
 		}
 	}
-	if len(drops) != 1 || drops[0].Severity != diag.Warning || !strings.Contains(drops[0].Message, "subsurface") || drops[0].Object != "wax.material.yaml" {
-		t.Errorf("material drops = %+v, want one subsurface warning on wax.material.yaml", drops)
+	if len(drops) != 0 {
+		t.Errorf("unexpected material drops: %+v", drops)
 	}
 	byName := map[string]gltf.Material{}
 	for _, m := range gdoc.Materials {
 		byName[m.Name] = m
 	}
+	assertSolidSubsurface(t, byName["wax.material.yaml"], .5, .05)
 	if m := byName["paint.material.yaml"]; m.Clearcoat == nil || m.Clearcoat.Factor != 0.8 {
 		t.Errorf("paint clearcoat = %+v, want factor 0.8", m.Clearcoat)
 	}

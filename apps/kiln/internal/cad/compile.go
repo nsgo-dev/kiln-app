@@ -1290,11 +1290,6 @@ func (c *compiler) compileMaterial(md MaterialDecl) (CompiledMaterial, bool) {
 		if ss.Radius != nil && *ss.Radius > 0 {
 			us, _ := UnitScale(c.doc.Units)
 			mat.Subsurface.Radius = float32(*ss.Radius * us)
-			if mat.Subsurface.Amount > 0 {
-				c.warn(diag.CodeExportAttributeDropped, ss.Span, "materials."+md.Name+".subsurface.radius", md.Name,
-					fmt.Sprintf("material %q: subsurface with a radius above 0 is dropped from the .glb this file builds, which keeps only a thin subsurface (radius 0), so the parts render without it", md.Name),
-					"remove radius for thin scattering, or set subsurface in a material file on the scene object that draws the .glb")
-			}
 		}
 	}
 	return CompiledMaterial{Name: md.Name, Material: mat}, true

@@ -10,13 +10,13 @@ import (
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 )
 
-// TestCADAndSculptGLBKeepCoatSheenSubsurface builds a CAD file and a sculpt whose materials set clearcoat, sheen and a thin subsurface, and checks the .glb each writes carries them as KHR_materials_clearcoat, KHR_materials_sheen and KHR_materials_diffuse_transmission, and that kiln check warns about a sculpt's solid subsurface, which the .glb drops.
+// TestCADAndSculptGLBKeepCoatSheenSubsurface builds a CAD file and a sculpt whose materials set clearcoat, sheen and a thin subsurface, and checks the .glb each writes carries them as KHR_materials_clearcoat, KHR_materials_sheen and KHR_materials_diffuse_transmission, and verifies solid scattering survives export.
 func TestCADAndSculptGLBKeepCoatSheenSubsurface(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
 		"bike.cad.yaml": `version: 1
 materials:
-  paint: {color: '#c02020', clearcoat: 0.9, clearcoatRoughness: 0.1}
+  paint: {subsurface: {amount: 0.4, radius: 0.05}, color: '#c02020', clearcoat: 0.9, clearcoatRoughness: 0.1}
   felt: {color: '#f0f0f0', sheen: {strength: 0.3, roughness: 0.6}, subsurface: {amount: 0.2, color: '#ff8866'}}
 parts:
   - {name: frame, primitive: box, size: [1, 0.2, 0.2], material: paint}
@@ -25,7 +25,7 @@ parts:
 		"bird.sculpt.yaml": `version: 1
 resolution: 20
 materials:
-  - {name: paint, clearcoat: 0.9, clearcoatRoughness: 0.1}
+  - {name: paint, subsurface: {amount: 0.4, radius: 0.05}, clearcoat: 0.9, clearcoatRoughness: 0.1}
   - {name: feathers, sheen: {strength: 0.3, roughness: 0.6}, subsurface: {amount: 0.2, color: '#ff8866'}}
 primitives:
   - {shape: sphere, pos: [0, 0, 0], radius: 0.2, material: paint}
@@ -54,6 +54,7 @@ primitives:
 			byName[m.Name] = m
 			names = append(names, m.Name)
 		}
+		assertSolidSubsurface(t, byName[c.coat], .4, .05)
 		if m, ok := byName[c.coat]; !ok || m.Clearcoat == nil || m.Clearcoat.Factor != 0.9 || m.Clearcoat.RoughnessFactor != 0.1 {
 			t.Errorf("%s: material %q of %v has clearcoat %+v, want 0.9 at roughness 0.1", c.cmd, c.coat, names, m.Clearcoat)
 		}
@@ -75,7 +76,14 @@ primitives:
 			drops = append(drops, d)
 		}
 	}
-	if len(drops) != 1 || drops[0].Field != "materials[0].subsurface.radius" || drops[0].Line != 4 || drops[0].Fix == "" {
-		t.Errorf("check drops = %+v, want one on materials[0].subsurface.radius at line 4", drops)
+	if len(drops) != 0 {
+		t.Errorf("unexpected solid subsurface warning: %+v", drops)
+	}
+}
+
+func assertSolidSubsurface(t *testing.T, m gltf.Material, amount, radius float32) {
+	t.Helper()
+	if m.DiffuseTransmission == nil || m.DiffuseTransmission.Factor != amount || m.Volume == nil || m.Volume.ThicknessFactor != radius || m.Volume.AttenuationDistance != radius {
+		t.Errorf("%s: diffuse transmission %+v volume %+v, want amount %g and radius %g", m.Name, m.DiffuseTransmission, m.Volume, amount, radius)
 	}
 }

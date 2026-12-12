@@ -174,7 +174,6 @@ func SculptBuildFindings(ctx context.Context, path string, cs *CompiledSculpt, d
 	f, raw := cs.Field, cs.Raw
 	ds = append(ds, scene.SculptThinDiagnostics(path, raw, f)...)
 	ds = append(ds, scene.SculptColorBlendDiagnostics(path, raw, f)...)
-	ds = append(ds, scene.SculptMaterialDiagnostics(path, raw, f)...)
 	ds = append(ds, scene.SculptGroupDiagnostics(path, raw, f)...)
 	ds = append(ds, scene.SculptDetailDiagnostics(path, raw, f)...)
 	ds = append(ds, scene.SculptShellDiagnostics(path, raw, cs.Shells)...)

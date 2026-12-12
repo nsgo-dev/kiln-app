@@ -1,7 +1,6 @@
 package scene
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -10,8 +9,6 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
-
-	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 )
 
 // compileSculptMaterialLook validates the alpha, sidedness, unlit, emissive, clearcoat, sheen and subsurface keys of material m and sets them on mat. field gives the path of one of m's keys.
@@ -96,32 +93,6 @@ func compileSculptMaterialLook(field func(key string) string, m *SculptMaterial,
 		mat.Subsurface.Color = [3]float32{c.X, c.Y, c.Z}
 	}
 	return nil
-}
-
-// SculptMaterialDiagnostics warns, with export-attribute-dropped on the key's line, about every material of f whose subsurface has a radius above 0: NSGo Game writes only a thin subsurface to the .glb a sculpt builds and renders from, so the solid one is lost.
-func SculptMaterialDiagnostics(file string, data []byte, f *SculptField) []diag.Diagnostic {
-	var out []diag.Diagnostic
-	// materials[0] is the document's own material, which takes no subsurface.
-	for i := 1; i < len(f.materials); i++ {
-		ss := f.materials[i].mat.Subsurface
-		if ss.Amount <= 0 || ss.Radius <= 0 {
-			continue
-		}
-		field := loaderr.Path("materials", i-1, "subsurface", "radius")
-		line, col := sculptFindField(data, field)
-		out = append(out, diag.Diagnostic{
-			Severity: diag.Warning,
-			Code:     diag.CodeExportAttributeDropped,
-			Stage:    diag.StageBuild,
-			File:     file,
-			Line:     line,
-			Column:   col,
-			Field:    field,
-			Message:  fmt.Sprintf("material %q: subsurface with a radius above 0 is dropped from the .glb the sculpt builds, which keeps only a thin subsurface (radius 0), so it renders without it", f.materials[i].name),
-			Fix:      "remove radius for thin scattering, or set subsurface in a material file on the scene object that draws the .glb",
-		})
-	}
-	return out
 }
 
 // withAlpha is c with the alpha of the material whose base colour is m: painting and baking replace a part's base colour with white or a shared colour, and the material's opacity must survive that.

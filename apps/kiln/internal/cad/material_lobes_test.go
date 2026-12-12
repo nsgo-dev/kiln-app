@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 )
 
-// TestCompileMaterialCoatSheenSubsurface compiles clearcoat, sheen and subsurface into the material a part draws with: the sheen colour times its strength in linear light, the defaults of a material file for keys left out, and a solid subsurface's radius in metres with a warning that the .glb drops it.
+// TestCompileMaterialCoatSheenSubsurface compiles clearcoat, sheen and subsurface into the material a part draws with: the sheen colour times its strength in linear light, the defaults of a material file for keys left out, and a solid subsurface's radius in metres.
 func TestCompileMaterialCoatSheenSubsurface(t *testing.T) {
 	src := `version: 1
 units: mm
@@ -41,8 +41,8 @@ parts:
 		}
 		warns = append(warns, d)
 	}
-	if len(warns) != 1 || warns[0].Code != diag.CodeExportAttributeDropped || warns[0].Field != "materials.pouch.subsurface.radius" || warns[0].Fix == "" {
-		t.Fatalf("warnings = %+v, want one export-attribute-dropped on materials.pouch.subsurface.radius", warns)
+	if len(warns) != 0 {
+		t.Fatalf("unexpected material warnings: %+v", warns)
 	}
 	near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-6 }
 	paint := asm.MaterialMap["paint"].Material
