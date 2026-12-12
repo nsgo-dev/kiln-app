@@ -385,4 +385,9 @@ tracks:
 	if len(hits) != 1 || hits[0].Object != "flag" || hits[0].MaxPairs < 1 || len(hits[0].Frames) == 0 || hits[0].Frames[0][0] <= 1 || hits[0].MaxFrame < hits[0].Frames[0][0] || hits[0].MaxFrame > 24 || hits[0].Point[1] <= 0 {
 		t.Fatalf("folding sheet: %+v", hits)
 	}
+	// A diameter of one grid spacing keeps the two sides of this fold apart.
+	protected := strings.Replace(sheet, "disableBending: true", "disableBending: true\n            selfContact: true\n            particleRadius: 0.0625", 1)
+	if got := check(protected); len(got) != 0 {
+		t.Fatalf("self-contact left crossings: %+v", got)
+	}
 }
