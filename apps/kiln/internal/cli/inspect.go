@@ -407,7 +407,7 @@ func defineCheck(a *app, fs *flag.FlagSet) func(args []string) error {
 	var animGround, animPlatform string
 	fs.StringVar(&animPlatform, "anim-platform", "", "with -anim-contacts, measure sliding and penetration relative to a moving rigid mesh by object ID")
 	fs.StringVar(&animGround, "anim-ground", "", "with -anim-contacts, measure foot sliding and penetration against the upper surface of a static scene mesh by object ID")
-	fs.BoolVar(&animContacts, "anim-contacts", false, "with -anim, pose every frame and warn on objects that intersect though apart at rest, dip under y=0, slide while planted on it, or jump between frames, and on skin that collapses around a twisted joint or passes through itself, and on cloth3d folds that cross themselves")
+	fs.BoolVar(&animContacts, "anim-contacts", false, "with -anim, pose every frame and warn on objects that intersect though apart at rest, dip under y=0, slide while planted on it, or jump between frames, and on skin that collapses around a twisted joint or passes through itself, and on cloth3d folds that cross themselves at simulation ticks between or on output frames")
 	var colliderTol float64
 	fs.Float64Var(&colliderTol, "collider-tolerance", 0, "how far, in `metres`, a model's collision node may reach past its visual mesh before a collider-overshoots warning (0: 5% of the model's longest side)")
 	var sf spatialFlags

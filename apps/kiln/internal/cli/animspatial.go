@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -44,24 +45,27 @@ type animContactsInfo struct {
 	ClothIntersections []animClothIntersect `json:"clothIntersections,omitempty"`
 }
 
-// animClothIntersect counts strict crossings between nonadjacent cloth triangles. Point is a world-space witness on the first peak frame.
+// animClothIntersect counts strict crossings between nonadjacent cloth triangles. Point is a world-space witness at the first peak time. Frames include the time up to the next output sample.
 type animClothIntersect struct {
 	Object   string    `json:"object"`
 	Frames   [][2]int  `json:"frames"`
 	MaxPairs int       `json:"maxPairs"`
 	MaxFrame int       `json:"maxFrame"`
+	MaxTime  float64   `json:"maxTimeSeconds"`
 	Point    scene.Vec `json:"point"`
 	frames   []int
 }
 
-func (h *animClothIntersect) measure(m scene.WorldMesh, frame int) {
+func (h *animClothIntersect) measure(m scene.WorldMesh, frame int, at time.Duration) {
 	pairs, point := toPolyMesh(m).SelfIntersections()
 	if pairs == 0 {
 		return
 	}
-	h.frames = append(h.frames, frame)
+	if len(h.frames) == 0 || h.frames[len(h.frames)-1] != frame {
+		h.frames = append(h.frames, frame)
+	}
 	if pairs > h.MaxPairs {
-		h.MaxPairs, h.MaxFrame, h.Point = pairs, frame, v6(point)
+		h.MaxPairs, h.MaxFrame, h.MaxTime, h.Point = pairs, frame, at.Seconds(), v6(point)
 	}
 }
 
@@ -234,6 +238,9 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 	}
 	skins := newSkinChecks(sc)
 	cloth := map[string]*animClothIntersect{}
+	for _, sheet := range sc.Built.ClothList {
+		cloth[sheet.Object] = &animClothIntersect{Object: sheet.Object}
+	}
 	restHit := map[pairKey]bool{}
 	for i, a := range order {
 		for _, b := range order[i+1:] {
@@ -303,11 +310,8 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 			if r := rest[f.id]; r == nil || !slices.Equal(r.m.Verts, f.m.Verts) {
 				f.moved = true
 			}
-			if f.moved && sc.Built.Cloths[f.id] != nil {
-				if cloth[f.id] == nil {
-					cloth[f.id] = &animClothIntersect{Object: f.id}
-				}
-				cloth[f.id].measure(m, n)
+			if h := cloth[f.id]; f.moved && h != nil {
+				h.measure(m, n, c.Time(n))
 			}
 			frame[f.id] = f
 			ids = append(ids, f.id)
@@ -411,6 +415,9 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 				plants[id] = &animPlant{vert: vertex, nverts: len(f.m.Verts), x: low[0], z: low[2], first: n, last: n}
 			}
 		}
+		if len(cloth) > 0 {
+			measureClothInterval(c, sc, cloth, n)
+		}
 	}
 	for _, id := range order {
 		closePlant(id)
@@ -479,7 +486,7 @@ func animContactFindings(c *anim.Clip, sc *scene.Scene, ground, platform string)
 		h.Frames = diag.Ranges(h.frames)
 		info.ClothIntersections = append(info.ClothIntersections, *h)
 		ds = append(ds, c.Warning(diag.CodeClothSelfIntersect, id,
-			fmt.Sprintf("cloth %q crosses itself in %d of %d frames, up to %d triangle pairs at frame %d near %s", id, len(h.frames), c.Frames, h.MaxPairs, h.MaxFrame, fmtVec(h.Point)),
+			fmt.Sprintf("cloth %q crosses itself in %d of %d frame intervals, up to %d triangle pairs at %s s (frame %d) near %s", id, len(h.frames), c.Frames, h.MaxPairs, num(h.MaxTime), h.MaxFrame, fmtVec(h.Point)),
 			"check cloth3d.selfContact and particleRadius, then adjust pins, wind or bending stiffness", h.frames))
 	}
 	var sds []diag.Diagnostic
@@ -541,4 +548,36 @@ func popsOf(poses []math3d.Transform, rest *animFrameMesh) (*animPop, []int) {
 		p.Frames = diag.Ranges(frames)
 	}
 	return p, frames
+}
+
+// Seek in chronological order across different cloth rates. Only cloth diagnostics consume these poses. Other tests compare the original output frames.
+func measureClothInterval(c *anim.Clip, sc *scene.Scene, hits map[string]*animClothIntersect, frame int) {
+	at, end := c.Time(frame), c.Length()
+	if frame < c.Frames {
+		end = min(end, c.Time(frame+1))
+	}
+	for at < end {
+		next := end
+		for _, sheet := range sc.Built.ClothList {
+			// SimulateTo floors elapsed seconds times Rate. Round up to reach the first nanosecond of the next tick.
+			tick := math.Ceil(float64(sheet.Steps()+1) * float64(time.Second) / sheet.Rate)
+			if tick < float64(next) {
+				next = max(at+1, time.Duration(tick))
+			}
+		}
+		if next >= end {
+			return
+		}
+		c.Pose(next)
+		for _, sheet := range sc.Built.ClothList {
+			if float64(sheet.Steps()) <= math.Floor(float64(at)*sheet.Rate/float64(time.Second)) {
+				continue
+			}
+			m := scene.ObjectWorldMesh(sc, sheet.Object)
+			if len(m.Tris) > 0 {
+				hits[sheet.Object].measure(m, frame, next)
+			}
+		}
+		at = next
+	}
 }

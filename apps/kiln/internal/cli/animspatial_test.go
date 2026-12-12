@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/scene"
@@ -300,13 +301,14 @@ tracks:
 func TestClothCrossings(t *testing.T) {
 	sheet := scene.WorldMesh{Object: "flag", Verts: [][3]float64{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {.25, .25, -1}, {.25, .25, 1}, {.5, .25, 0}}, Tris: [][3]int32{{0, 1, 2}, {2, 1, 3}, {4, 5, 6}}}
 	var hit animClothIntersect
-	hit.measure(sheet, 2)
-	hit.measure(sheet, 3)
+	hit.measure(sheet, 2, time.Second)
+	hit.measure(sheet, 2, time.Second+1)
+	hit.measure(sheet, 3, 2*time.Second)
 	sheet.Verts[4][2] = 1
-	hit.measure(sheet, 4)
+	hit.measure(sheet, 4, 3*time.Second)
 	sheet.Verts[4][2] = -1
-	hit.measure(sheet, 5)
-	if hit.MaxPairs != 1 || hit.MaxFrame != 2 || hit.Point[2] != 0 || len(hit.frames) != 3 || hit.frames[2] != 5 {
+	hit.measure(sheet, 5, 4*time.Second)
+	if hit.MaxPairs != 1 || hit.MaxFrame != 2 || hit.MaxTime != 1 || hit.Point[2] != 0 || len(hit.frames) != 3 || hit.frames[2] != 5 {
 		t.Fatalf("crossings: %+v", hit)
 	}
 }
@@ -351,10 +353,10 @@ tracks:
   - property: x
     keys: [{time: 0, value: 0}, {time: 1, value: 0.1}]
 `)
-	check := func(src string) []animClothIntersect {
+	check := func(src, fps string) []animClothIntersect {
 		t.Helper()
 		path := writeTestFile(t, filepath.Join(dir, "fold.scene.yaml"), src)
-		code, out, msg := runCLIForTest(t, "check", path, "-anim", cut, "-anim-contacts", "-fps", "24", "-json")
+		code, out, msg := runCLIForTest(t, "check", path, "-anim", cut, "-anim-contacts", "-fps", fps, "-json")
 		if code != ExitOK {
 			t.Fatalf("check %d: %s", code, msg)
 		}
@@ -368,7 +370,7 @@ tracks:
 		for _, d := range doc.Diagnostics {
 			if d.Code == diag.CodeClothSelfIntersect {
 				warnings++
-				if d.Object != "flag" || d.Severity != diag.Warning {
+				if (d.Object != "flag" && d.Object != "banner") || d.Severity != diag.Warning {
 					t.Fatalf("cloth warning: %+v", d)
 				}
 			}
@@ -378,16 +380,32 @@ tracks:
 		}
 		return hits
 	}
-	if hits := check(strings.Replace(sheet, "-1.56", "1.56", 1)); len(hits) != 0 {
+	if hits := check(strings.Replace(sheet, "-1.56", "1.56", 1), "24"); len(hits) != 0 {
 		t.Fatalf("hanging sheet: %+v", hits)
 	}
-	hits := check(sheet)
+	slow := check(sheet, "1")
+	if len(slow) != 1 || len(slow[0].Frames) != 1 || slow[0].Frames[0] != [2]int{1, 1} {
+		t.Fatalf("missing fold within the only output frame: %+v", slow)
+	}
+	hits := check(sheet, "24")
 	if len(hits) != 1 || hits[0].Object != "flag" || hits[0].MaxPairs < 1 || len(hits[0].Frames) == 0 || hits[0].Frames[0][0] <= 1 || hits[0].MaxFrame < hits[0].Frames[0][0] || hits[0].MaxFrame > 24 || hits[0].Point[1] <= 0 {
 		t.Fatalf("folding sheet: %+v", hits)
 	}
+	if slow[0].MaxTime <= 0 || slow[0].MaxTime >= 1 || slow[0].MaxTime != hits[0].MaxTime || slow[0].MaxPairs != hits[0].MaxPairs {
+		t.Fatalf("peak changed with frame rate: %+v vs %+v", slow, hits)
+	}
+	// The two step clocks interleave. Advancing one must not skip a tick on the other.
+	banner := strings.Replace(sheet[strings.Index(sheet, "      - id: flag"):], "id: flag", "id: banner\n        x: 3", 1)
+	banner = strings.Replace(banner, "cols: 8", "rate: 47.5\n            cols: 8", 1)
+	for _, fps := range []string{"1", "24", "120"} {
+		both := check(sheet+banner, fps)
+		if len(both) != 2 || both[0].Object != "flag" || both[1].Object != "banner" || both[0].MaxTime != slow[0].MaxTime || both[0].MaxPairs != slow[0].MaxPairs || both[1].MaxTime <= 0 {
+			t.Fatalf("interleaved rates at %s fps: %+v", fps, both)
+		}
+	}
 	// A diameter of one grid spacing keeps the two sides of this fold apart.
 	protected := strings.Replace(sheet, "disableBending: true", "disableBending: true\n            selfContact: true\n            particleRadius: 0.0625", 1)
-	if got := check(protected); len(got) != 0 {
+	if got := check(protected, "24"); len(got) != 0 {
 		t.Fatalf("self-contact left crossings: %+v", got)
 	}
 }
