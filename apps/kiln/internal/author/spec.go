@@ -204,7 +204,7 @@ var gameFormats = map[string]gameFormat{
 		title: "kiln material: *.material.yaml, NSGo Game surface materials a scene object names with material: <path>; preview with kiln material <file>",
 		notes: []string{
 			"Colours are CSS colours such as '#rrggbb'; factors run 0..1. " + gameTypes + " Full descriptions: kiln schema material.",
-			"The raster renderers draw every key. -renderer pathtrace shades the rasterizer's metallic-roughness model from baseColor, texture, procedural, metallic, roughness, clearcoat, clearcoatRoughness, transmission, ior, emissive, opacity, alpha, doubleSided, unlit, vertexColors, filter, repeat, uv (triplanar included) and the normal, orm, metallic, roughness and emissive maps; it ignores the other keys, including anisotropy, sheen, subsurface, blend, toon shading, toon, outline, rim, backlight and shader.",
+			"The raster renderers draw every key. -renderer pathtrace shades the rasterizer's metallic-roughness model from baseColor, texture, procedural, metallic, roughness, clearcoat, clearcoatRoughness, sheen, subsurface, transmission, ior, emissive, opacity, alpha, doubleSided, unlit, vertexColors, filter, repeat, uv (triplanar included) and the normal, orm, metallic, roughness and emissive maps; it ignores the other keys, including anisotropy, blend, toon shading, toon, outline, rim, backlight and shader.",
 			"On an object with a model or gridMap, material replaces every glTF material, textures included; add materialOverlay: true to the object to keep them and lay only the file's shading, toon, outline and rim over each.",
 		},
 		example: `type: material

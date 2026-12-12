@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
+	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/render"
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/scene"
 )
 
@@ -250,12 +251,12 @@ func TestMeshToonCLI(t *testing.T) {
 		t.Fatalf("toon report = %+v", res.Toon)
 	}
 	h := res.Toon.Head
-	t.Logf("head %+v, face vertices %d, ring texels %d, mouth texels %d", *h, res.Toon.FaceVertices, res.Toon.RingTexels, res.Toon.MouthTexels)
+	t.Logf("head %+v, face vertices %d, mouth texels %d", *h, res.Toon.FaceVertices, res.Toon.MouthTexels)
 	if math.Abs(float64(h.Center[1]-1.1)) > 0.04 || h.ChinY < 0.99 || h.ChinY > 1.07 || h.NeckY >= h.ChinY || h.Facing[2] < 0.9 {
 		t.Errorf("head = %+v, want it around y = 1.1 facing +Z, the chin above the neck", *h)
 	}
-	if res.Toon.FaceVertices == 0 || res.Toon.RingTexels == 0 || res.Toon.MouthTexels == 0 {
-		t.Errorf("face vertices %d, ring texels %d, mouth texels %d, want all", res.Toon.FaceVertices, res.Toon.RingTexels, res.Toon.MouthTexels)
+	if res.Toon.FaceVertices == 0 || res.Toon.MouthTexels == 0 {
+		t.Errorf("face vertices %d, mouth texels %d, want both", res.Toon.FaceVertices, res.Toon.MouthTexels)
 	}
 
 	cells := partCells(t, out)
@@ -332,6 +333,49 @@ func TestMeshToonCLI(t *testing.T) {
 	}
 	if len(widths) != 4 {
 		t.Errorf("outline widths %v, want the four parts' own", widths)
+	}
+
+	// The hair's angel ring is a toon strand highlight the shader draws: it lights a band of the hair beyond its plain cel shading.
+	var hair []*scenemodel.Material
+	for _, d := range sc.Built.Drawables {
+		for i := range d.Parts {
+			if m := &d.Parts[i].Material; m.Toon.SpecularStrands && m.Toon.Specular != (math3d.Vec3{}) {
+				hair = append(hair, m)
+			}
+		}
+	}
+	if len(hair) == 0 {
+		t.Fatal("no part draws the hair's strand highlight")
+	}
+	frame := func(spec math3d.Vec3) *image.RGBA {
+		for _, m := range hair {
+			m.Toon.Specular = spec
+		}
+		sess, err := render.NewSession(sc.Built, render.Options{W: 64, H: 64, MSAA: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		// Close on the head from in front and above, where the key light reaches the crown.
+		head := math3d.Vec3{X: h.Center[0], Y: h.Center[1], Z: h.Center[2]}
+		cam := scene3d.NewPerspectiveCamera(head.Add(math3d.Vec3{Y: 0.2, Z: 0.25}), 40*math.Pi/180, 1, 0.01, 10)
+		cam.LookAt(head, math3d.Vec3{Y: 1})
+		img, _, err := sess.Frame(cam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	spec := hair[0].Toon.Specular
+	ring, plain := frame(spec), frame(math3d.Vec3{})
+	brighter := 0
+	for i := 0; i < len(ring.Pix); i += 4 {
+		if int(ring.Pix[i])+int(ring.Pix[i+1])+int(ring.Pix[i+2]) > int(plain.Pix[i])+int(plain.Pix[i+1])+int(plain.Pix[i+2])+30 {
+			brighter++
+		}
+	}
+	if brighter < 20 {
+		t.Errorf("the hair's angel ring lights %d pixels, want a visible band", brighter)
 	}
 
 	// A later pass keeps the looks, and -target-tris with -toon counts the whole model.

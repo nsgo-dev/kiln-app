@@ -4,15 +4,13 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/scenemodel"
-
 	"github.com/nsgo-dev/kiln-app/apps/kiln/internal/diag"
 )
 
 // pathtraceListMax is how many object ids a path tracer diagnostic names before it counts the rest.
 const pathtraceListMax = 5
 
-// PathtraceDiagnostics warns about what -renderer pathtrace draws differently from the rasterizer in s as it stands (after visibility, -camera and -studio changes): NSGo Game's lightbake.RenderCamera shades the rasterizer's metallic-roughness BSDF with its textures, alpha, vertex colors, area lights and the current skin and morph pose, but not anisotropy, sheen or subsurface, and ignores depth of field. allCameras checks every camera's depth of field instead of only the active camera's. Each finding is one warning naming the objects it affects, in Built order.
+// PathtraceDiagnostics warns about what -renderer pathtrace draws differently from the rasterizer in s as it stands (after visibility, -camera and -studio changes): NSGo Game's lightbake.RenderCamera shades the rasterizer's metallic-roughness BSDF with its textures, alpha, vertex colors, area lights and the current skin and morph pose, sheen and subsurface included, but not anisotropy, and ignores depth of field. allCameras checks every camera's depth of field instead of only the active camera's. Each finding is one warning naming the objects it affects, in Built order.
 func PathtraceDiagnostics(s *Scene, allCameras bool) []diag.Diagnostic {
 	if s == nil || s.Built == nil {
 		return nil
@@ -25,14 +23,10 @@ func PathtraceDiagnostics(s *Scene, allCameras bool) []diag.Diagnostic {
 	}
 	findings := []*finding{
 		{field: "anisotropy", message: "anisotropy is not traced under -renderer pathtrace, so anisotropic highlights render isotropic", fix: "use the raster renderer for anisotropic materials"},
-		{field: "sheen", message: "sheen is not traced under -renderer pathtrace, so cloth and feathers lose their grazing-angle glow", fix: "use the raster renderer for sheen materials"},
-		{field: "subsurface", message: "subsurface is not traced under -renderer pathtrace, so skin, wax and leaves render without scattered light", fix: "use the raster renderer for subsurface materials"},
 		{field: "dof", message: "depth of field is not modeled under -renderer pathtrace, so the render stays sharp at every distance", fix: "use the raster renderer for depth of field, or remove the camera's dof"},
 	}
 	const (
 		fAnisotropy = iota
-		fSheen
-		fSubsurface
 		fDOF
 	)
 	add := func(i int, id string) {
@@ -54,16 +48,6 @@ func PathtraceDiagnostics(s *Scene, allCameras bool) []diag.Diagnostic {
 			p := &d.Parts[pi]
 			if p.Material.Anisotropy.Strength != 0 {
 				add(fAnisotropy, d.Object)
-			}
-			// The rasterizer draws sheen and subsurface only on lit, opaque PBR surfaces.
-			m := &p.Material
-			if !m.Unlit && m.Shader == nil && m.Transmission <= 0 && m.Shading != scenemodel.MaterialToon {
-				if m.Sheen.Color != [3]float32{} {
-					add(fSheen, d.Object)
-				}
-				if m.Subsurface.Amount > 0 {
-					add(fSubsurface, d.Object)
-				}
 			}
 		}
 	}

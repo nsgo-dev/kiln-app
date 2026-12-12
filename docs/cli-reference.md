@@ -89,7 +89,7 @@ kiln render [flags] <scene.yaml | file.cad.yaml | file.sculpt.yaml | file.assemb
 | `-passes passes` |  | comma-separated AOV passes to write in one run (beauty, unlit, depth, normal, id, ao, or all); writes \<out>.\<pass>.png or packs all passes as named channels into one file when -format exr, and records idMap when id is included |
 | `-probes mode` | `auto` | unbaked reflectionProbe and lightProbeGrid mode: auto (bake at authored pose, cached by scene hash) or off |
 | `-region X,Y,W,H` |  | crop render to sub-rectangle X,Y,W,H in output pixels (0 \<= X,Y; W,H > 0; inside -size), matching full-frame projection and shadows |
-| `-renderer backend` | `raster` | renderer backend: raster (software GPU) or pathtrace (offline CPU path tracer; without anisotropy, sheen, subsurface or depth of field) |
+| `-renderer backend` | `raster` | renderer backend: raster (software GPU) or pathtrace (offline CPU path tracer; without anisotropy or depth of field) |
 | `-seed seed` | `1` | path tracer deterministic random seed (positive), and the seed of a \*.sculpt.yaml or \*.assembly.yaml input's rand, randint and jitter calls; with the raster renderer, only the latter |
 | `-shading mode` | `lit` | shading mode: lit, clay, unlit, depth, normal, id, face-orientation, uv (UV checker), matcap, ao or weights (skin weights, a colour per joint) |
 | `-shadow-res texels` |  | width and height in texels of the directional and spot shadow maps, a power of two from 16 to 8192; 0 is 512. The coarse-shadow check measures against it |
@@ -162,7 +162,7 @@ kiln frames [flags] <scene.yaml>
 | `-probes mode` | `auto` | unbaked reflectionProbe and lightProbeGrid mode: auto (bake at authored pose, cached by scene hash) or off |
 | `-range A:B` |  | render frames A:B only, 1-based and inclusive |
 | `-region X,Y,W,H` |  | crop render to sub-rectangle X,Y,W,H in output pixels (0 \<= X,Y; W,H > 0; inside -size), matching full-frame projection and shadows |
-| `-renderer backend` | `raster` | renderer backend: raster (software GPU) or pathtrace (offline CPU path tracer; without anisotropy, sheen, subsurface or depth of field) |
+| `-renderer backend` | `raster` | renderer backend: raster (software GPU) or pathtrace (offline CPU path tracer; without anisotropy or depth of field) |
 | `-seed seed` | `1` | path tracer deterministic random seed (positive; needs -renderer pathtrace) |
 | `-shading mode` | `lit` | shading mode: lit, clay, unlit, depth, normal, id, face-orientation, uv (UV checker), matcap, ao or weights (skin weights, a colour per joint) |
 | `-shadow-res texels` |  | width and height in texels of the directional and spot shadow maps, a power of two from 16 to 8192; 0 is 512. The coarse-shadow check measures against it |
@@ -334,7 +334,7 @@ kiln material [flags] [file.material.yaml]
 | `-msaa N` | `4` | multisample count N, 1 or 4 |
 | `-o file` |  | output PNG file (default out/\<material name>-preview.png) |
 | `-preset preset` |  | procedural PBR surface preset to synthesize and preview instead of a \*.material.yaml file (brushed-metal, painted-metal, leather, wood, fabric, stone, brick, tiles, planks, cobblestone, metal-plate, stylized-flat, stylized-toon) |
-| `-renderer backend` | `raster` | renderer backend: raster or pathtrace (offline CPU path tracer; without anisotropy, sheen, subsurface or depth of field) |
+| `-renderer backend` | `raster` | renderer backend: raster or pathtrace (offline CPU path tracer; without anisotropy or depth of field) |
 | `-root dir` |  | project root dir for resolving textures inside the material file (default auto-detected) |
 | `-scale multiplier` | `1` | procedural pattern frequency multiplier (> 0; needs -preset) |
 | `-seed seed` |  | procedural texture random seed (needs -preset) |
@@ -643,7 +643,7 @@ kiln mesh [flags] <scene.yaml|model.glb|.gltf|.obj|.stl>
 | `-toon-face share` | `0.85` | with -toon, the share (0-1) by which the face's normals turn toward an ellipsoid around the head, so bands cross the face as they cross a ball, without nose and cheek shadows, and the outline does not trace the nose and lips; the lips' groove, which no longer shades, is inked into the face's base colour by the same share |
 | `-toon-flat share` | `1` | with -toon, the share (0-1) by which the base colour moves to a delit cel albedo: the shading the generator painted in divided out within each colour region, so the toon bands are the only shading, while stripes, trims, a gem or painted eyes keep theirs; the plain area of each region takes one colour and hair loses its painted sheen |
 | `-toon-lines strength` |  | with -toon, the strength (0-1) of ink painted into the clothes' base colour along folds and hems |
-| `-toon-ring strength` | `0.6` | with -toon, the strength (0-1) of the angel ring painted into the hair's base colour: a band of sheen around the crown, broken by the strands |
+| `-toon-ring strength` | `0.6` | with -toon, the strength (0-1) of the hair's angel ring, a toon strand highlight that rings the crown and moves with the view |
 | `-twist axis:degrees` |  | twist geometry smoothly around axis:degrees (e.g. y:90) |
 | `-unit unit` |  | length unit of an .stl, .obj, .3mf or .step output: m, cm, mm or in (default mm for .stl and .3mf, m for .obj and .step) |
 | `-unwrap-uv` |  | generate non-overlapping planar UV charts and replace UVs/UV2s; refused on parts whose material samples texture maps through UVs |

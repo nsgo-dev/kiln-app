@@ -15,7 +15,7 @@ Kiln renders headless without a window. By default (`-device auto`) it rasterize
 
 Kiln maintains `render.Session` over a single software device and `scenemodel.Renderer` per scene rather than NSGo Game's `scenemodel.ImageRenderer`, which since [nsgo-dev/nsgo-game#3673](https://github.com/nsgo-dev/nsgo-game/issues/3673) offers transparent backgrounds, FXAA, linear readback on its HDR path and frame statistics, but not what Kiln builds on them:
 
-- Supersampling (`-ss`) averaged in float space, with screen-space outline widths, which NSGo Game counts in pixels of the target it draws into, multiplied by `-ss` for the session so they keep their width in the output, and 16-bit display-referred PNG (`-format png16`) tone-mapped on the CPU from the linear `RGBA16Float` frame, on every path rather than only with HDR post-processing.
+- Supersampling (`-ss`) averaged in float space, with screen-space outline widths scaled by `-ss` so they keep their width in the output, and 16-bit display-referred PNG (`-format png16`) tone-mapped on the CPU from the linear `RGBA16Float` frame, on every path rather than only with HDR post-processing.
 - Multi-layer OpenEXR AOV packing, 6-face equirectangular panorama resampling and fog-volume shadow-sample tuning.
 - Transparent RGBA backgrounds (`-transparent`) that keep sky IBL lighting, and CPU FXAA (`-fxaa`) as a flag independent of the scene's `environment.antialiasing`.
 - LOD and visibility-range history cleared before every frame, sub-frame, stereo eye and pass (see below), and the per-frame culling and draw statistics the `empty-render` guard and `inspect -render` read.

@@ -79,7 +79,7 @@ func defineMaterial(a *app, fs *flag.FlagSet) func(args []string) error {
 	fs.IntVar(&msaa, "msaa", 4, "multisample count `N`, 1 or 4")
 	fs.Float64Var(&exposureEV, "exposure", 0, "color management exposure compensation in stops `EV`")
 	fs.StringVar(&tonemap, "tonemap", "", "color management view transform `curve`: none, reinhard, aces, neutral, agx or falsecolor")
-	fs.StringVar(&renderer, "renderer", rendererRaster, "renderer `backend`: raster or pathtrace (offline CPU path tracer; without anisotropy, sheen, subsurface or depth of field)")
+	fs.StringVar(&renderer, "renderer", rendererRaster, "renderer `backend`: raster or pathtrace (offline CPU path tracer; without anisotropy or depth of field)")
 	fs.IntVar(&spp, "spp", 64, fmt.Sprintf("path tracer samples per pixel `N` (1-%d; needs -renderer pathtrace)", lightbake.MaxCameraSamples))
 	fs.IntVar(&bounces, "bounces", 3, fmt.Sprintf("path tracer indirect bounces `N` (0-%d; needs -renderer pathtrace)", lightbake.MaxCameraBounces))
 	fs.BoolVar(&denoise, "denoise", false, "apply edge-stopping denoiser (needs -renderer pathtrace)")

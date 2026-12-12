@@ -156,6 +156,18 @@ func TestToonLookOfAndMToonExtension(t *testing.T) {
 	}
 }
 
+// TestVolumeForSubsurfaceIsHandled checks that KHR_materials_volume goes unreported when it only makes a subsurface solid, as NSGo Game's exporter writes it, and is reported on a material without one.
+func TestVolumeForSubsurfaceIsHandled(t *testing.T) {
+	doc := &gltf.Document{ExtensionsUsed: []string{"KHR_materials_diffuse_transmission", extVolume}, Materials: []gltf.Material{{Name: "wax", DiffuseTransmission: &gltf.DiffuseTransmission{Factor: 0.5}, Volume: &gltf.Volume{}}}}
+	if exts := UnhandledModelExtensions(doc); len(exts) != 0 {
+		t.Errorf("a solid subsurface's volume reported as dropped: %v", exts)
+	}
+	doc.Materials = append(doc.Materials, gltf.Material{Name: "glass", Volume: &gltf.Volume{}})
+	if exts := UnhandledModelExtensions(doc); len(exts) != 1 || exts[0] != extVolume {
+		t.Errorf("a volume without a subsurface not reported: %v", exts)
+	}
+}
+
 func TestToonFaceNormal(t *testing.T) {
 	h := toonHeadShape{center: math3d.Vec3{Y: 1}, radii: math3d.Vec3{X: 0.1, Y: 0.12, Z: 0.1}, facing: math3d.Vec3{Z: 1}, chinY: 0.9, neckY: 0.86}
 	// The side of a nose at the front of the face faces sideways; turned fully, it faces the front as a ball would there.
@@ -174,74 +186,6 @@ func TestToonFaceNormal(t *testing.T) {
 	// Under the chin, at the neck, the mesh keeps its own normal.
 	if n := h.faceNormal(math3d.Vec3{Y: 0.86, Z: 0.05}, side, 1); n.Dot(side) < 0.999 {
 		t.Errorf("normal at the neck = %v, want it kept", n)
-	}
-}
-
-// TestToonAngelRing checks the angel ring on a hair cap: a band at one height all the way round, with soft edges, so it neither zigzags nor stair-steps into a saw-toothed band.
-func TestToonAngelRing(t *testing.T) {
-	h := toonHairCap{center: math3d.Vec3{Y: 1}, radius: 0.1}
-	hair := [3]float32{0.3, 0.4, 0.6}
-	at := func(elevDeg, az float64) (math3d.Vec3, math3d.Vec3) {
-		e, a := elevDeg*math.Pi/180, az
-		dir := math3d.Vec3{X: float32(math.Cos(e) * math.Sin(a)), Y: float32(math.Sin(e)), Z: float32(math.Cos(e) * math.Cos(a))}
-		return h.center.Add(dir.Scale(0.12)), dir
-	}
-	p, n := at(ringElevation, 0.3)
-	c, ok := h.angelRing(p, n, hair, hair, 1)
-	if !ok || c[0] < 0.65 || c[2] < 0.8 {
-		t.Errorf("ring at %v degrees = %v %v, want the hair's colour lifted toward white", ringElevation, c, ok)
-	}
-	// A strand facing away from the head is not lit.
-	if c, _ := h.angelRing(p, n.Neg(), hair, hair, 1); c != hair {
-		t.Errorf("strand turned inward painted: %v", c)
-	}
-	for _, elev := range []float64{5, 80} {
-		p, n := at(elev, 0.3)
-		if c, _ := h.angelRing(p, n, hair, hair, 1); c != hair {
-			t.Errorf("elevation %v painted: %v", elev, c)
-		}
-	}
-	// The shade just below the ring darkens the hair.
-	p, n = at(ringElevation-ringShadeBelow, 0.3)
-	if c, ok := h.angelRing(p, n, hair, hair, 1); !ok || c[2] >= hair[2] {
-		t.Errorf("shade below the ring = %v %v, want darker", c, ok)
-	}
-	if _, ok := h.angelRing(math3d.Vec3{Y: 0.9}, math3d.Vec3{Y: -1}, hair, hair, 1); ok {
-		t.Error("painted below the head's centre")
-	}
-	// Round the crown the band's profile is the same at every azimuth: a zigzag moves it up and down.
-	profile := func(az float64) []float32 {
-		var out []float32
-		for e := 25.0; e <= 50; e += 0.25 {
-			p, n := at(e, az)
-			c, _ := h.angelRing(p, n, hair, hair, 1)
-			out = append(out, c[2])
-		}
-		return out
-	}
-	ref := profile(0)
-	for i := 1; i < 64; i++ {
-		az := 2 * math.Pi * float64(i) / 64
-		for j, v := range profile(az) {
-			if d := math.Abs(float64(v - ref[j])); d > 1e-4 {
-				t.Fatalf("at azimuth %.2f the band differs from the front by %.3f at elevation %.2f", az, d, 25+0.25*float64(j))
-			}
-		}
-	}
-	// The band fades in and out over degrees, not at one step: a quarter degree, a texel or two of a hair texture, changes it by little.
-	for j := 1; j < len(ref); j++ {
-		if d := math.Abs(float64(ref[j] - ref[j-1])); d > 0.08 {
-			t.Errorf("the band jumps by %.3f between %.2f and %.2f degrees, want a soft edge", d, 25+0.25*float64(j-1), 25+0.25*float64(j))
-		}
-	}
-	// The strands painted into the texture break the band up: a darker texel, between strands, takes less sheen than a lighter one.
-	dark := [3]float32{hair[0] * 0.7, hair[1] * 0.7, hair[2] * 0.7}
-	p, n = at(ringElevation, 0.3)
-	lit, _ := h.angelRing(p, n, hair, hair, 1)
-	gap, _ := h.angelRing(p, n, dark, hair, 1)
-	share := func(out, in [3]float32) float32 { return (out[2] - in[2]) / (1 - (1-hair[2])*0.25 - in[2]) }
-	if share(lit, hair) <= share(gap, dark)+0.1 {
-		t.Errorf("a gap between strands takes as much sheen (%v from %v) as a strand (%v from %v)", gap, dark, lit, hair)
 	}
 }
 

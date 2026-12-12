@@ -31,16 +31,15 @@ layers:
           size: [0.12, 2.2, 0.12]
 `
 
-// TestScreenOutlineKeepsWidthWhenSupersampled checks that a screen-space outline is as wide in the output with -ss as without it: drawn at its width in the supersampled target, it came out a third as wide at -ss 3 and broke up along thin parts such as hair.
+// TestScreenOutlineKeepsWidthWhenSupersampled checks that a screen-space outline is as wide in the output with -ss as without it: unscaled, it came out a third as wide at -ss 3 and broke up along thin parts such as hair, and scaled twice it came out three times as wide.
 func TestScreenOutlineKeepsWidthWhenSupersampled(t *testing.T) {
 	const width = 1.5
 	ink := func(ss int) float64 {
 		b := buildScene(t, []byte(strandScene), "strand.scene.yaml")
-		var mats []*scenemodel.Material
+		parts := 0
 		for _, d := range b.Drawables {
 			for i := range d.Parts {
-				m := &d.Parts[i].Material
-				*m = scenemodel.Material{
+				d.Parts[i].Material = scenemodel.Material{
 					BaseColor:     math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
 					Unlit:         true,
 					AlphaMode:     render3d.AlphaOpaque,
@@ -48,10 +47,10 @@ func TestScreenOutlineKeepsWidthWhenSupersampled(t *testing.T) {
 					OutlineWidth:  width,
 					OutlineScreen: true,
 				}
-				mats = append(mats, m)
+				parts++
 			}
 		}
-		if len(mats) == 0 {
+		if parts == 0 {
 			t.Fatal("the strand scene draws nothing")
 		}
 		s, err := NewSession(b, Options{W: 64, H: 36, SS: ss, MSAA: 1})
@@ -65,11 +64,6 @@ func TestScreenOutlineKeepsWidthWhenSupersampled(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatal(err)
-		}
-		for _, m := range mats {
-			if m.OutlineWidth != width {
-				t.Fatalf("-ss %d left the outline width at %v after the session closed, want %v", ss, m.OutlineWidth, width)
-			}
 		}
 		// The ink is the outline's area in output pixels: the darkness of every pixel darker than the white strand and sky.
 		var sum float64
