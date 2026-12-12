@@ -53,6 +53,7 @@ type MirrorPair struct {
 
 // EditReport is what EditClip did.
 type EditReport struct {
+	curvePlayback
 	Op             string  `json:"op"`
 	Source         string  `json:"source"`
 	Next           string  `json:"next,omitempty"`
@@ -138,6 +139,7 @@ func EditClip(doc *gltf.Document, o EditOptions) (scene.GLBNodeAnimation, EditRe
 		if speed <= 0 || start < 0 || end > src+1e-6 || end <= start {
 			return none, rep, fmt.Errorf("clip retime: want speed > 0 and 0 <= start < end <= %.6g, the clip's length; got speed %g, start %g, end %g", src, speed, start, end)
 		}
+		rep.curvePlayback = curvePlayback{source: o.Clip, start: float32(start), stop: float32(end), speed: float32(speed)}
 		dur = (end - start) / speed
 		at = func(t float64) float64 { return start + t*speed }
 		event = func(t float64) (float64, bool) { return (t - start) / speed, t >= start-1e-6 && t <= end+1e-6 }
