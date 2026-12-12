@@ -136,9 +136,6 @@ func (f *fitter) fitBoots() {
 			}
 			rows = append(rows, row{y, median(xs), median(hs), trim > len(hs)/2})
 		}
-		for _, r := range rows {
-			dbg("boot %d y %.3f half %.4f r %.4f trim %v leg %.4f", k, r.y, r.half, r.r, r.trim, f.legAt(k, r.y).radius(V3{1, 0, 0}))
-		}
 		// The boot's top: the highest row of a run up from the ankle without a gap.
 		top := -1
 		for i := range rows {
@@ -186,7 +183,6 @@ func (f *fitter) fitBoots() {
 	f.m.BootTop = (tops[0] + tops[1]) / 2
 	f.m.BootCuff = (cuffs[0] + cuffs[1]) / 2
 	f.m.BootFlare = [2]float64{clamp((lower[0]+lower[1])/2, 0.005, 0.03), clamp((upper[0]+upper[1])/2, 0.005, 0.03)}
-	dbg("boots top %.3f cuff %.3f flare %v", f.m.BootTop, f.m.BootCuff, f.m.BootFlare)
 	slices.SortFunc(halves, func(a, b [2]float64) int {
 		switch {
 		case a[0] < b[0]:

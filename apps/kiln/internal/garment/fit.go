@@ -134,7 +134,6 @@ func newFitter(spec Spec) (*fitter, error) {
 	f.axis = [2]float64{h[0], h[2]}
 	if f.ref != nil {
 		f.fitMeasures()
-		dbg("measures sleeve %.3f puff %.4f bootTop %.3f bootCuff %.3f flare %v brooch %.4f bowSpan %.3f half %v", f.m.Sleeve, f.m.Puff, f.m.BootTop, f.m.BootCuff, f.m.BootFlare, f.m.Brooch, f.m.BowSpan, f.m.BootHalf)
 	}
 	return f, nil
 }
