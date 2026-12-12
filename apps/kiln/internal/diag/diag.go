@@ -111,6 +111,7 @@ const (
 	CodeSkinCollapse       = "skin-collapse"
 	CodeSkinSelfIntersect  = "skin-self-intersect"
 	CodeClothSelfIntersect = "cloth-self-intersect"
+	CodeClothIntersect     = "cloth-intersect"
 
 	// render
 	CodeEmptyRender        = "empty-render"

@@ -7,7 +7,7 @@ import (
 
 // SelfIntersections counts the pairs of m's triangles that pass through each other and returns a point on the first such crossing. A closed mesh can be watertight and manifold yet cross itself, as a shell's inner wall does when it is offset past a rounded corner, and then it bounds no solid. Triangles sharing a vertex (welded by position) meet by construction and are never counted, nor are triangles that only touch. It runs at the normalized size of normScale, so its tolerances follow the mesh's size.
 func (m *PolyMesh) SelfIntersections() (int, Vec3) {
-	count, hits := m.crossings(true, 1)
+	count, hits := m.crossings(nil, true, 1)
 	if count == 0 {
 		return 0, Vec3{}
 	}
@@ -22,14 +22,15 @@ type FaceCrossing struct {
 
 // IndexedCrossings preserves mesh connectivity for deforming grids. Coincident particles on opposite folds need not be neighbors.
 func (m *PolyMesh) IndexedCrossings() (int, []FaceCrossing) {
-	return m.crossings(false, 16)
+	return m.crossings(nil, false, 16)
 }
 
-func (m *PolyMesh) crossings(weld bool, limit int) (int, []FaceCrossing) {
-	if len(m.Faces) == 0 {
-		return 0, nil
-	}
-	s := normScale(m.Bounds())
+// CrossingsWith reports strict crossings between separate grids. Each face index belongs to its own mesh, in argument order.
+func (m *PolyMesh) CrossingsWith(other *PolyMesh) (int, []FaceCrossing) {
+	return m.crossings(other, false, 16)
+}
+
+func (m *PolyMesh) crossingTriangles(s float64, weld bool) ([]BVHTri, [][3]int) {
 	verts := m.Verts
 	if s != 1 {
 		verts = make([]Vec3, len(m.Verts))
@@ -61,17 +62,37 @@ func (m *PolyMesh) crossings(weld bool, limit int) (int, []FaceCrossing) {
 			ids = append(ids, t)
 		}
 	}
-	bvh := NewTriBVH(tris)
+	return tris, ids
+}
+
+func (m *PolyMesh) crossings(other *PolyMesh, weld bool, limit int) (int, []FaceCrossing) {
+	if len(m.Faces) == 0 {
+		return 0, nil
+	}
+	bounds := m.Bounds()
+	if other != nil {
+		b := other.Bounds()
+		if len(other.Faces) == 0 || !boxesOverlap(bounds, b, 0) {
+			return 0, nil
+		}
+		bounds.ExpandBox(b)
+	}
+	s := normScale(bounds)
+	tris, ids := m.crossingTriangles(s, weld)
+	right := tris
+	if other != nil {
+		right, _ = other.crossingTriangles(s, false)
+	}
 	count := 0
 	var first [][2]int
-	bvh.selfOverlaps(1e-7, func(i, j int) {
-		if i > j {
+	visit := func(i, j int) {
+		if other == nil && i > j {
 			i, j = j, i
 		}
-		if slices.ContainsFunc(ids[i][:], func(v int) bool { return slices.Contains(ids[j][:], v) }) {
+		if other == nil && slices.ContainsFunc(ids[i][:], func(v int) bool { return slices.Contains(ids[j][:], v) }) {
 			return
 		}
-		a, b := &tris[i], &tris[j]
+		a, b := &tris[i], &right[j]
 		if !trisStrictlyCross(a.V, a.Normal, b.V, b.Normal) {
 			return
 		}
@@ -88,10 +109,23 @@ func (m *PolyMesh) crossings(weld bool, limit int) (int, []FaceCrossing) {
 			copy(first[k+1:], first[k:])
 			first[k] = [2]int{i, j}
 		}
-	})
+	}
+	bvh := NewTriBVH(right)
+	if other == nil {
+		bvh.selfOverlaps(1e-7, visit)
+	} else {
+		// Stream one query at a time so coincident sheets do not allocate a quadratic pair list.
+		var candidates []int
+		for i, t := range tris {
+			candidates = bvh.QueryBox(t.Bounds, 1e-7, candidates[:0])
+			for _, j := range candidates {
+				visit(i, j)
+			}
+		}
+	}
 	var hits []FaceCrossing
 	for _, pair := range first {
-		a, b := &tris[pair[0]], &tris[pair[1]]
+		a, b := &tris[pair[0]], &right[pair[1]]
 		seg, _ := intersectTriangles3D(a.V, a.Normal, b.V, b.Normal)
 		hits = append(hits, FaceCrossing{Faces: [2]int{a.Index, b.Index}, Point: seg[0][0].Add(seg[0][1]).Scale(.5 / s)})
 	}
